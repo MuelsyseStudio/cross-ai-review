@@ -8,6 +8,8 @@ const MAX_LIMIT = 100;
 const DEFAULT_LIMIT = 20;
 const MAX_PAGE = 10_000;
 const STRICT_POS_INT_RE = /^\d+$/;
+const WIN_DRIVE_PREFIX_RE = /^[a-zA-Z]:/;
+const WIN_RESERVED_DEVICE_RE = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 
 function parseStrictPositiveInt(raw, fallback) {
   if (typeof raw === 'number') {
@@ -38,17 +40,28 @@ export function normalizePagination(rawPage, rawLimit) {
 /**
  * Performs pure lexical path containment inside `baseDir` (no filesystem I/O).
  * Callers performing disk I/O must separately verify `realpath` for symlinks.
- * Rejects empty paths, null bytes, absolute paths, and parent/sibling escapes.
+ * Rejects empty paths, null bytes (on both inputs), drive-prefixed/absolute paths,
+ * Windows trailing-dot/space & reserved device segments, and parent/sibling escapes.
  */
 export function resolveContainedRelativePath(baseDir, relativeName) {
-  if (typeof baseDir !== 'string' || !baseDir.trim()) {
-    throw new TypeError('baseDir must be a non-empty string');
+  if (typeof baseDir !== 'string' || !baseDir.trim() || baseDir.includes('\0')) {
+    throw new TypeError('baseDir must be a non-empty string without null bytes');
   }
   if (typeof relativeName !== 'string' || !relativeName.trim() || relativeName.includes('\0')) {
     throw new Error('relativeName must be a valid non-empty path without null bytes');
   }
-  if (path.isAbsolute(relativeName)) {
-    throw new Error('absolute paths are not permitted');
+  if (path.isAbsolute(relativeName) || WIN_DRIVE_PREFIX_RE.test(relativeName)) {
+    throw new Error('absolute or drive-prefixed paths are not permitted');
+  }
+
+  for (const seg of relativeName.split(/[\\/]+/)) {
+    if (!seg) continue;
+    if (seg !== '.' && seg !== '..' && /[. ]$/.test(seg)) {
+      throw new Error('path segment cannot end with a dot or space');
+    }
+    if (WIN_RESERVED_DEVICE_RE.test(seg)) {
+      throw new Error('reserved Windows device names are not permitted');
+    }
   }
 
   const root = path.resolve(baseDir);
