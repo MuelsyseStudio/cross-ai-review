@@ -43,11 +43,22 @@ external npm dependencies).
      filtering).
    - Never modify workspace files during a review; wait for user approval before
      applying fixes.
-3. **True Cross-Family Diversity**:
-   - Prioritize reviewers from **different model families and ecosystems** than
-     the host (e.g., mix Gemini / OpenAI / Anthropic with DeepSeek / Qwen / GLM
-     / Kimi / MiniMax / Doubao / Mistral / local Ollama).
-   - `roster` automatically deduplicates model families when selecting panels.
+3. **True Cross-Family Diversity (Plus Optional Same-Host Fresh-Context Blind Review)**:
+   - By default, prioritize reviewers from **different model families and
+     ecosystems** than the host (e.g., mix Gemini / OpenAI / Anthropic with
+     DeepSeek / Qwen / GLM / Kimi / MiniMax / Doubao / Mistral / local Ollama).
+     `roster --host <current-host>` skips the current host from automatic
+     defaults and deduplicates model families.
+   - **Same-Host Fresh-Context Blind Review (Explicit Opt-In)**: When the user
+     explicitly requests reviewing with another model—or a fresh instance of the
+     same model—on the **current host harness** (e.g., authoring in Antigravity
+     with `neon` and dispatching a fresh headless `agy` reviewer on `carbon`
+     (`high`) or a fresh `neon` (`xhigh`), or authoring in Codex with `astra`
+     and reviewing with a fresh `codex` `sol` session), `preflight` and
+     `run-batch` allow it directly. A fresh headless session eliminates
+     **context anchoring bias** (zero drafting history); note that same-family
+     reviewers may still share training priors, so pair with a different model
+     family for high-stakes changes.
 4. **Evidence Over Voting & Pre/Post Snapshot Integrity**:
    - Freeze real evidence state via `prepare_review.mjs snapshot` (uses
      `GIT_OPTIONAL_LOCKS=0`, `--no-ext-diff --no-textconv`, `-z --full-name`,
@@ -106,6 +117,7 @@ external npm dependencies).
    ```bash
    node "<skill-dir>/scripts/prepare_review.mjs" roster --host <current-host> --cwd "<workspace-root>" [--preset standard] [--count <n>] [--include-claude]
    ```
+   *(To run an explicit same-host fresh-context blind review—e.g., `agy --model carbon --effort high` or `agy --model neon --effort xhigh` while working inside Antigravity—include that target directly in `preflight` / `r1-batch.json`, alone or alongside other model families.)*
    Read [providers-and-backends.md](./references/providers-and-backends.md) for
    the complete 14+ provider matrix, API env vars, custom provider config, and
    `run-batch` orchestration recipes.

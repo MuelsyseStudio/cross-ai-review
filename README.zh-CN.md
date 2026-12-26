@@ -103,6 +103,9 @@ node skills/cross-ai-review/scripts/prepare_review.mjs roster --host agy --cwd /
 - **中美欧混搭代码交叉审**：“用 `cross-ai-review` 调度 `codex`、`deepseek`、`qwen` 和 `mistral` 交叉审核当前分支的改动。”
 - **两轮对抗辩论审方案**：“用 `cross-ai-review` 深度模式（2 轮质证），让 `deepseek`、`kimi` 和 `glm` 盲审这份架构/投研方案并互查分歧。”
 - **纯本地保密审计**：“用 `cross-ai-review` 只走本地 `ollama`（`qwen3:32b` 与 `deepseek-r1:32b`）审核这份内部文档，不外发任何云端 API。”
+- **同宿主全新会话盲审**（例如在 Antigravity 里用 `Neon` 干完活，拉全新无历史上下文的 `Carbon` 或另一个 `Neon` 来审）：“用 `cross-ai-review` 派一个全新上下文的 `agy`（`carbon / high` 或另一个 `neon / xhigh`）盲审我刚才的改动；关键改动也可以同批再加一个 `codex`。”
+
+> **同宿主盲审说明**：`roster --host <当前宿主>` 的自动默认名单会跳过当前宿主以优先保证跨家族多样性，但只要你在口头指令或 `batch.json` 中显式指定（如 `to: "agy", model: "carbon", effort: "high"` 或 `model: "neon", effort: "xhigh"`），`preflight` 与 `run-batch` 会直接放行并拉起零历史上下文的独立无头会话（可有效消除上下文锚定偏见；重要发版建议再搭配不同家族模型以消除同家族先验盲区）。
 
 ### 4. 自定义第三方兼容模型示例（`~/.cross-ai-review/config.json`）
 

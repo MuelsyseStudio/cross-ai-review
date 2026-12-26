@@ -156,6 +156,51 @@ reviewed workspace):
 }
 ```
 
+### Same-Host Fresh-Context Blind Review Example
+
+`roster --host <current-host>` excludes the current host from automatic defaults
+to favor cross-family diversity, but `preflight` and `run-batch` fully allow
+explicitly dispatching a brand-new headless session on the **same host harness**
+(zero conversation history, eliminating context-anchoring bias).
+
+For example, while working in Antigravity (`agy`) with `neon`, you can dispatch
+a fresh `carbon` (`high`; note `carbon` caps at `high` while `neon`/`hydrogen`
+support `xhigh`) or a fresh `neon` (`xhigh`) reviewer—alone or mixed with
+another model family in the same `r1-batch.json`:
+
+```json
+{
+  "send_timeout": "20m",
+  "jobs": [
+    {
+      "label": "agy-carbon-blind",
+      "backend": "cospan",
+      "to": "agy",
+      "model": "carbon",
+      "effort": "high",
+      "cwd": "<validated absolute workspaceRoot>",
+      "prompt_file": "<scratch>/r1-blind.md"
+    },
+    {
+      "label": "agy-neon-fresh",
+      "backend": "cospan",
+      "to": "agy",
+      "model": "neon",
+      "effort": "xhigh",
+      "cwd": "<validated absolute workspaceRoot>",
+      "prompt_file": "<scratch>/r1-blind.md"
+    },
+    {
+      "label": "codex",
+      "backend": "cospan",
+      "to": "codex",
+      "cwd": "<validated absolute workspaceRoot>",
+      "prompt_file": "<scratch>/r1-blind.md"
+    }
+  ]
+}
+```
+
 ### Launch Command (Background + Log Redirection)
 
 - **Windows PowerShell 5.1 / Antigravity** (`WaitMsBeforeAsync: 500`, `NotificationTimeoutSeconds: 1440`):

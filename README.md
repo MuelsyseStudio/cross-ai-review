@@ -104,6 +104,9 @@ Once installed, ask your agent directly:
 - *"Use `cross-ai-review` to cross-check my current git diff with `codex`, `deepseek`, and `qwen`."*
 - *"Run a `deep` 2-round adversarial `cross-ai-review` on `docs/architecture.md` using `deepseek`, `kimi`, and `mistral`."*
 - *"Audit this investment memo with `qwen`, `glm`, and `ollama` (`qwen3:32b`) and flag unverified claims."*
+- **Same-host fresh-context blind review**: *"I drafted this in Antigravity with `neon`; use `cross-ai-review` to spin up a fresh blind `agy` reviewer on `carbon` (`high`)—or a fresh `neon` (`xhigh`) plus `codex`—to audit the changes with zero prior conversation bias."*
+
+> **Same-host blind review note**: `roster --host <current-host>` skips the current host from automatic defaults to maximize cross-family diversity, while `preflight` and `run-batch` directly allow explicit same-host dispatches (a fresh headless session removes context-anchoring bias; pair with another model family for high-stakes releases to also eliminate shared model priors).
 
 ### 4. Programmatic / Hybrid Batch Example
 
