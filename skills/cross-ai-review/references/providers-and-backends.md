@@ -83,6 +83,15 @@ Add any OpenAI-compatible provider under `providers` in
 >   `"allow_insecure_http": true` (strict boolean) is configured in trusted user config.
 > - `<workspace>/.cross-ai-review/config.json` inside a reviewed repo is untrusted:
 >   its `providers` entries are ignored and its `policy` can only tighten global rules.
+> - **Outbound Secret Guard & Nonce Fences**: Remote API jobs automatically block
+>   sensitive file paths (`.env`, `*.pem`, `*.key`, `id_rsa`, `credentials.json`,
+>   `service-account*.json`, etc.) and high-confidence secret tokens (private key
+>   headers, `AKIA...`, `ghp_...`, `sk-...`, `AIza...`, `xox...`, Bearer JWTs)
+>   with zero secret echo unless `--allow-sensitive` is explicitly passed (local
+>   loopback providers with `region: "Local"` such as `ollama` are exempt). Attached
+>   files and diffs are delimited by per-payload randomized nonce tags
+>   (`<untrusted_file_<nonce>>`, `<untrusted_git_diff_<nonce>>`) bound in the
+>   trusted system prompt.
 
 ---
 
@@ -218,7 +227,14 @@ another model family in the same `r1-batch.json`:
 > - Runs `cospan` CLI harnesses and `openai-compat` API calls in parallel inside
 >   one process, grouping `cospan` waits cleanly by `repo_root`;
 > - Enforces fatal out-of-workspace `--out` protection before creating any file;
-> - Saves `sessions/<label>-<job_id>.messages.json` for seamless Round-2 API debates.
+> - Automatically verifies pre/post workspace `snapshot_digest` (plus optional
+>   `expected_snapshot_digest` / `snapshot_files`) and flags mid-run drift;
+> - Caps batch size (`<= 20`) and API concurrency (`max_concurrency`, default 6),
+>   retries transient HTTP 429/502/503 within deadline, rolls up `total_usage`
+>   (with optional `max_total_tokens`), and flags off-format responses via
+>   `structure_warning`;
+> - Saves `sessions/<label>-<job_id>.session.json` (disable per job with
+>   `"save_session": false`) for seamless Round-2 API debates.
 
 ### Round-2 Continuation (`deep` Mode)
 

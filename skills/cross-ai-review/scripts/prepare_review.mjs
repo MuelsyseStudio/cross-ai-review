@@ -35,6 +35,7 @@ import {
   CONFIG_PRESETS,
   evaluateApiFinishCompleteness,
   globalUserConfigPath,
+  isLocalLoopbackProvider,
   loadReviewConfig,
   runOpenAiCompatTurn,
   validateApiSessionEnvelope,
@@ -47,6 +48,10 @@ const MAX_PROMPT_BYTES = 512 * 1024;
 const MAX_COSPAN_TIMEOUT_SEC = 120 * 60;
 const MAX_STAGING_FILES = 200;
 const MAX_STAGING_BYTES = 10 * 1024 * 1024;
+const MAX_BATCH_JOBS = 20;
+const DEFAULT_API_CONCURRENCY = 6;
+const MAX_API_CONCURRENCY = 12;
+const VERDICT_TOKEN_RE = /\b(?:APPROVE WITH CHANGES|APPROVE|REVISE|BLOCK)\b/;
 
 const CLAUDE_MODEL_RE = /(?:^|[\/_.-])(?:claude|opus|sonnet|haiku|fable)(?:$|[\/_.-])/i;
 const AMBIGUOUS_MODEL_TOKENS = new Set(['auto', 'inherit', 'default']);
@@ -1726,6 +1731,14 @@ function readUpstreamStatusMeta(jobRec) {
   }
 }
 
+function inspectDeliverableStructure(text) {
+  const hasVerdictToken = VERDICT_TOKEN_RE.test(String(text || ''));
+  return {
+    has_verdict_token: hasVerdictToken,
+    structure_warning: !hasVerdictToken,
+  };
+}
+
 function validateAndPersistDeliverable({
   buf,
   label,
@@ -1741,6 +1754,8 @@ function validateAndPersistDeliverable({
       quarantined: false,
       quarantine_id: null,
       english_output_violations: 0,
+      has_verdict_token: false,
+      structure_warning: true,
       failure_reason: 'missing_deliverable',
     };
   }
@@ -1759,6 +1774,8 @@ function validateAndPersistDeliverable({
           quarantined: false,
           quarantine_id: null,
           english_output_violations: 0,
+          has_verdict_token: false,
+          structure_warning: true,
           failure_reason: 'empty_or_invalid_utf8_deliverable',
         };
       }
@@ -1771,6 +1788,8 @@ function validateAndPersistDeliverable({
         quarantined: true,
         quarantine_id: quarantineId,
         english_output_violations: baseCheck.violation_count,
+        has_verdict_token: false,
+        structure_warning: true,
         failure_reason: 'quarantined_non_english_output',
       };
     }
@@ -1780,19 +1799,79 @@ function validateAndPersistDeliverable({
       quarantined: false,
       quarantine_id: null,
       english_output_violations: 0,
+      has_verdict_token: false,
+      structure_warning: true,
       failure_reason: 'empty_or_invalid_utf8_deliverable',
     };
   }
 
   const outPath = path.join(canonicalOutDir, `${label}-${jobId}.md`);
   const safePath = writeSafeFileInsideOut(outPath, buf, canonicalOutDir, forbiddenRoots);
+  const decodedText =
+    typeof baseCheck.text === 'string'
+      ? baseCheck.text
+      : new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(buf);
+  const structure = inspectDeliverableStructure(decodedText);
   return {
     deliverable_valid: true,
     deliverable_file: safePath,
     quarantined: false,
     quarantine_id: null,
     english_output_violations: 0,
+    has_verdict_token: structure.has_verdict_token,
+    structure_warning: structure.structure_warning,
     failure_reason: null,
+  };
+}
+
+async function runWithConcurrency(items, limit, workerFn) {
+  if (items.length === 0) return [];
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(Math.max(1, limit), items.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      if (idx >= items.length) break;
+      try {
+        results[idx] = { status: 'fulfilled', value: await workerFn(items[idx], idx) };
+      } catch (reason) {
+        results[idx] = { status: 'rejected', reason };
+      }
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function summarizeBatchUsage(results) {
+  let promptTokens = 0;
+  let completionTokens = 0;
+  let totalTokens = 0;
+  let reportedJobs = 0;
+  for (const r of results) {
+    const u = r?.usage;
+    if (!u || typeof u !== 'object') continue;
+    const p = Number(u.prompt_tokens);
+    const c = Number(u.completion_tokens);
+    const t = Number(u.total_tokens);
+    if (Number.isFinite(p) || Number.isFinite(c) || Number.isFinite(t)) {
+      reportedJobs += 1;
+      if (Number.isFinite(p) && p > 0) promptTokens += p;
+      if (Number.isFinite(c) && c > 0) completionTokens += c;
+      if (Number.isFinite(t) && t > 0) {
+        totalTokens += t;
+      } else {
+        totalTokens += (Number.isFinite(p) && p > 0 ? p : 0) + (Number.isFinite(c) && c > 0 ? c : 0);
+      }
+    }
+  }
+  return {
+    prompt_tokens: promptTokens,
+    completion_tokens: completionTokens,
+    total_tokens: totalTokens,
+    reported_jobs: reportedJobs,
   };
 }
 
@@ -1803,6 +1882,7 @@ async function cmdRunBatch(argv) {
       'claude-opt-in-only',
       'allow-unsandboxed-cursor',
       'allow-attention',
+      'allow-sensitive',
       'strict-english-output',
     ],
     values: ['spec', 'out'],
@@ -1831,6 +1911,45 @@ async function cmdRunBatch(argv) {
   if (!spec || !Array.isArray(spec.jobs) || spec.jobs.length === 0) {
     throw new Error('batch spec must contain a non-empty "jobs" array');
   }
+  if (spec.jobs.length > MAX_BATCH_JOBS) {
+    throw new Error(`batch spec exceeds maximum allowed jobs (${spec.jobs.length} > ${MAX_BATCH_JOBS})`);
+  }
+
+  let apiConcurrency = DEFAULT_API_CONCURRENCY;
+  if (spec.max_concurrency !== undefined) {
+    if (!Number.isInteger(spec.max_concurrency) || spec.max_concurrency < 1 || spec.max_concurrency > MAX_API_CONCURRENCY) {
+      throw new Error(`max_concurrency must be an integer between 1 and ${MAX_API_CONCURRENCY}`);
+    }
+    apiConcurrency = spec.max_concurrency;
+  }
+
+  let maxTotalTokens = null;
+  if (spec.max_total_tokens !== undefined) {
+    if (!Number.isInteger(spec.max_total_tokens) || spec.max_total_tokens < 1) {
+      throw new Error('max_total_tokens must be a positive integer');
+    }
+    maxTotalTokens = spec.max_total_tokens;
+  }
+
+  let verifySnapshot = true;
+  if (spec.verify_snapshot !== undefined) {
+    if (typeof spec.verify_snapshot !== 'boolean') {
+      throw new Error(`verify_snapshot must be a strict boolean (got ${typeof spec.verify_snapshot})`);
+    }
+    verifySnapshot = spec.verify_snapshot;
+  }
+  const expectedSnapshotDigest =
+    typeof spec.expected_snapshot_digest === 'string' && spec.expected_snapshot_digest.trim()
+      ? spec.expected_snapshot_digest.trim()
+      : null;
+  if (expectedSnapshotDigest && !verifySnapshot) {
+    throw new Error('expected_snapshot_digest cannot be combined with verify_snapshot=false');
+  }
+  const snapshotFiles = Array.isArray(spec.snapshot_files)
+    ? spec.snapshot_files.filter((x) => typeof x === 'string' && x.trim())
+    : [];
+
+  const allowSensitive = flags['allow-sensitive'] === true;
 
   const outDir = path.resolve(flags.out);
   if (strictEnglishOutput && !isAsciiPrintableString(outDir)) {
@@ -1906,11 +2025,18 @@ async function cmdRunBatch(argv) {
       preflightFailures.push({ label, blocking_errors: ['job spec requires to, cwd, and prompt_file'] });
       continue;
     }
-    // F2: Strict boolean validation for include_git_diff before execution.
+    // F2: Strict boolean validation for include_git_diff and save_session before execution.
     if (jobSpec.include_git_diff !== undefined && typeof jobSpec.include_git_diff !== 'boolean') {
       preflightFailures.push({
         label,
         blocking_errors: [`include_git_diff must be a strict boolean (got ${typeof jobSpec.include_git_diff})`],
+      });
+      continue;
+    }
+    if (jobSpec.save_session !== undefined && typeof jobSpec.save_session !== 'boolean') {
+      preflightFailures.push({
+        label,
+        blocking_errors: [`save_session must be a strict boolean (got ${typeof jobSpec.save_session})`],
       });
       continue;
     }
@@ -1993,6 +2119,65 @@ async function cmdRunBatch(argv) {
       { ok: false, phase: 'preflight', workers_spawned: 0, preflight_failures: preflightFailures },
       1
     );
+  }
+
+  // Built-in pre-dispatch workspace snapshot guard (detects drift across review run).
+  const preSnapshots = [];
+  if (verifySnapshot) {
+    const seenSnapshotCwds = new Map();
+    for (const item of prepared) {
+      if (item.preflight.staging_check) continue;
+      const snapCwd = item.preflight.dispatch_cwd;
+      if (!snapCwd) continue;
+      const key = normalizePathKey(snapCwd);
+      if (!seenSnapshotCwds.has(key)) seenSnapshotCwds.set(key, snapCwd);
+    }
+
+    if (expectedSnapshotDigest && seenSnapshotCwds.size !== 1) {
+      writeSummaryAndExit(
+        {
+          ok: false,
+          phase: 'snapshot_guard',
+          workers_spawned: 0,
+          errors: [
+            `expected_snapshot_digest requires exactly 1 snapshotted workspace cwd (found ${seenSnapshotCwds.size})`,
+          ],
+        },
+        1
+      );
+    }
+
+    const snapshotGuardErrors = [];
+    for (const snapCwd of seenSnapshotCwds.values()) {
+      try {
+        const snap = await computeWorkspaceSnapshot({
+          cwd: snapCwd,
+          files: snapshotFiles,
+          allowNonGitSkip: !expectedSnapshotDigest && snapshotFiles.length === 0,
+        });
+        if (snap.skipped) continue;
+        if (expectedSnapshotDigest && snap.snapshot_digest !== expectedSnapshotDigest) {
+          snapshotGuardErrors.push(
+            `pre-dispatch snapshot_digest mismatch for "${snapCwd}" (expected ${expectedSnapshotDigest}, got ${snap.snapshot_digest})`
+          );
+        }
+        preSnapshots.push({ cwd: snapCwd, pre_digest: snap.snapshot_digest });
+      } catch (err) {
+        snapshotGuardErrors.push(`pre-dispatch snapshot failed for "${snapCwd}": ${err.message}`);
+      }
+    }
+
+    if (snapshotGuardErrors.length > 0) {
+      writeSummaryAndExit(
+        {
+          ok: false,
+          phase: 'snapshot_guard',
+          workers_spawned: 0,
+          errors: snapshotGuardErrors,
+        },
+        1
+      );
+    }
   }
 
   const cospanItems = prepared.filter((p) => p.preflight.backend === 'cospan');
@@ -2147,6 +2332,7 @@ async function cmdRunBatch(argv) {
     try {
       const promptText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(pf._promptBuf);
       const remainingForGitMs = Math.max(5000, Math.min(30_000, itemDeadlineMs - Date.now()));
+      const isLocalLoopback = isLocalLoopbackProvider(pf._providerDef);
       const bundled = await buildApiContextPayload({
         promptText,
         cwd: pf.dispatch_cwd,
@@ -2155,6 +2341,7 @@ async function cmdRunBatch(argv) {
         includeGitDiff: js.include_git_diff === true,
         maxBytes: Number.isInteger(js.max_context_bytes) ? js.max_context_bytes : 256 * 1024,
         gitTimeoutMs: remainingForGitMs,
+        allowSensitive: allowSensitive || isLocalLoopback,
       });
 
       const enforceEnglish = strictEnglishOutput || pf.english_output_required;
@@ -2173,15 +2360,22 @@ async function cmdRunBatch(argv) {
         throw new Error('job deadline expired before HTTP request');
       }
 
+      const combinedFenceNonces = [
+        ...(Array.isArray(pf._sessionEnvelope?.fence_nonces) ? pf._sessionEnvelope.fence_nonces : []),
+        ...(bundled.fenceNonce ? [bundled.fenceNonce] : []),
+      ];
+
       const turn = await runOpenAiCompatTurn({
         provider: pf._providerDef,
         model: pf.resolved_model,
         userContent: bundled.text,
         priorHistory: pf._sessionEnvelope ? pf._sessionEnvelope.history : null,
+        fenceNonces: combinedFenceNonces,
         effort: pf.resolved_effort,
         temperature: typeof js.temperature === 'number' ? js.temperature : undefined,
         maxTokens: Number.isInteger(js.max_tokens) ? js.max_tokens : undefined,
         timeoutMs: remainingForHttpMs,
+        maxRetries: Number.isInteger(js.max_retries) ? js.max_retries : 1,
       });
 
       // F8: Post-response model policy check on reported_model!
@@ -2259,13 +2453,14 @@ async function cmdRunBatch(argv) {
       );
 
       let sessionFile = null;
-      if (persisted.deliverable_valid) {
+      if (persisted.deliverable_valid && js.save_session !== false) {
         const envelope = buildApiSessionEnvelope({
           providerId: pf.target,
           model: pf.resolved_model,
           modelFamily: pf.model_family,
           repoRoot: pf.repo_root,
           englishIsolationVerified,
+          fenceNonces: combinedFenceNonces,
           history: turn.history,
         });
         const sessPath = path.join(canonicalOutDir, 'sessions', `${label}-${jobId}.session.json`);
@@ -2295,13 +2490,17 @@ async function cmdRunBatch(argv) {
           inferred_model: pf.resolved_model,
           status: persisted.deliverable_valid ? 'done' : 'error',
           finish_reason: turn.finish_reason,
+          attempts: turn.attempts,
           usage: turn.usage,
           prompt_sha256: bundled.sha256,
+          fence_nonce: bundled.fenceNonce,
           session_file: persisted.quarantined ? null : sessionFile,
           english_isolation_verified: englishIsolationVerified,
           deliverable_valid: persisted.deliverable_valid,
           deliverable_file: persisted.quarantined ? null : persisted.deliverable_file,
           deliverable_bytes: outBuf.length,
+          has_verdict_token: persisted.has_verdict_token,
+          structure_warning: persisted.structure_warning,
           quarantined_non_english: persisted.quarantined,
           ...(persisted.quarantined
             ? {
@@ -2339,7 +2538,7 @@ async function cmdRunBatch(argv) {
 
   const [settledGroups, settledApi] = await Promise.all([
     Promise.allSettled([...groups.values()].map(waitTrajectoryGroup)),
-    Promise.allSettled(apiItems.map(executeApiItem)),
+    runWithConcurrency(apiItems, apiConcurrency, executeApiItem),
   ]);
 
   let anyGroupTimedOut = false;
@@ -2435,6 +2634,8 @@ async function cmdRunBatch(argv) {
       deliverable_valid: persisted.deliverable_valid,
       deliverable_file: persisted.quarantined ? null : persisted.deliverable_file,
       deliverable_bytes: deliverableBuf ? deliverableBuf.length : 0,
+      has_verdict_token: persisted.has_verdict_token,
+      structure_warning: persisted.structure_warning,
       quarantined_non_english: persisted.quarantined,
       ...(persisted.quarantined
         ? {
@@ -2459,12 +2660,56 @@ async function cmdRunBatch(argv) {
     }
   }
 
+  let snapshotDrifted = false;
+  const snapshotRoots = [];
+  if (verifySnapshot && preSnapshots.length > 0) {
+    for (const pre of preSnapshots) {
+      try {
+        const post = await computeWorkspaceSnapshot({ cwd: pre.cwd, files: snapshotFiles });
+        const drifted = post.snapshot_digest !== pre.pre_digest;
+        if (drifted) {
+          snapshotDrifted = true;
+          anyFailure = true;
+        }
+        snapshotRoots.push({
+          cwd: pre.cwd,
+          pre_digest: pre.pre_digest,
+          post_digest: post.snapshot_digest,
+          expected_digest: expectedSnapshotDigest,
+          drifted,
+        });
+      } catch (err) {
+        snapshotDrifted = true;
+        anyFailure = true;
+        snapshotRoots.push({
+          cwd: pre.cwd,
+          pre_digest: pre.pre_digest,
+          post_digest: null,
+          expected_digest: expectedSnapshotDigest,
+          drifted: true,
+          error: strictEnglishOutput ? 'post_snapshot_failed_redacted' : String(err?.message || err),
+        });
+      }
+    }
+  }
+
+  const totalUsage = summarizeBatchUsage(results);
+  const budgetExceeded = Boolean(maxTotalTokens !== null && totalUsage.total_tokens > maxTotalTokens);
+
   writeSummaryAndExit(
     {
       ok: !anyFailure,
       phase: 'completed',
       strict_english_output: strictEnglishOutput,
       out_dir: canonicalOutDir,
+      snapshot_drifted: snapshotDrifted,
+      snapshot_check: {
+        verified: verifySnapshot && snapshotRoots.length > 0,
+        drifted: snapshotDrifted,
+        roots: snapshotRoots,
+      },
+      total_usage: totalUsage,
+      ...(maxTotalTokens !== null ? { max_total_tokens: maxTotalTokens, budget_exceeded: budgetExceeded } : {}),
       send_failures: sendFailures,
       wait_errors: waitErrors,
       results,
@@ -2586,18 +2831,10 @@ function streamHashFile(filePath) {
   });
 }
 
-async function cmdSnapshot(argv) {
-  const { flags } = parseStrictArgs(argv, {
-    booleans: [],
-    values: ['cwd', 'files'],
-    minPositional: 0,
-    maxPositional: 0,
-  });
-
-  if (!flags.cwd) throw new Error('snapshot requires --cwd <dir>');
-  const cwd = path.resolve(flags.cwd);
-  if (!isExistingDir(cwd)) throw new Error('--cwd directory does not exist');
-  const canonicalCwd = canonicalRealpathStrict(cwd);
+async function computeWorkspaceSnapshot({ cwd, files: rawFiles = [], allowNonGitSkip = false }) {
+  const resolvedCwd = path.resolve(cwd);
+  if (!isExistingDir(resolvedCwd)) throw new Error('--cwd directory does not exist');
+  const canonicalCwd = canonicalRealpathStrict(resolvedCwd);
 
   const topRes = await runGitCaptureBuf(canonicalCwd, ['rev-parse', '--show-toplevel'], { allowFailure: true });
   let gitInfo = null;
@@ -2652,22 +2889,41 @@ async function cmdSnapshot(argv) {
   }
 
   const files = [];
-  if (flags.files) {
-    const rawList = String(flags.files).split(',').map((s) => s.trim()).filter(Boolean);
-    if (rawList.length === 0) throw new Error('--files cannot be empty');
-    for (const entry of rawList) {
-      const full = path.isAbsolute(entry) ? path.resolve(entry) : path.resolve(canonicalCwd, entry);
-      if (!isReadableFile(full)) throw new Error('snapshot file not found or not readable');
-      const fh = await streamHashFile(full);
-      files.push({ path: entry, resolved: canonicalRealpathStrict(full), bytes: fh.bytes, sha256: fh.sha256 });
-    }
+  for (const entry of rawFiles) {
+    const full = path.isAbsolute(entry) ? path.resolve(entry) : path.resolve(canonicalCwd, entry);
+    if (!isReadableFile(full)) throw new Error('snapshot file not found or not readable');
+    const fh = await streamHashFile(full);
+    files.push({ path: entry, resolved: canonicalRealpathStrict(full), bytes: fh.bytes, sha256: fh.sha256 });
   }
 
-  if (!gitInfo && files.length === 0) throw new Error('non-git directory requires explicit --files <p1,p2,...>');
+  if (!gitInfo && files.length === 0) {
+    if (allowNonGitSkip) {
+      return { skipped: true, cwd: canonicalCwd, snapshot_digest: null };
+    }
+    throw new Error('non-git directory requires explicit --files <p1,p2,...>');
+  }
 
   const core = { cwd: canonicalCwd, captured_at: new Date().toISOString(), git: gitInfo, files };
   const snapshotDigest = sha256Text(JSON.stringify({ cwd: core.cwd, git: core.git, files: core.files }));
-  emitSafeJson({ ...core, snapshot_digest: snapshotDigest });
+  return { skipped: false, ...core, snapshot_digest: snapshotDigest };
+}
+
+async function cmdSnapshot(argv) {
+  const { flags } = parseStrictArgs(argv, {
+    booleans: [],
+    values: ['cwd', 'files'],
+    minPositional: 0,
+    maxPositional: 0,
+  });
+
+  if (!flags.cwd) throw new Error('snapshot requires --cwd <dir>');
+  let fileList = [];
+  if (flags.files) {
+    fileList = String(flags.files).split(',').map((s) => s.trim()).filter(Boolean);
+    if (fileList.length === 0) throw new Error('--files cannot be empty');
+  }
+  const { skipped: _skipped, ...snap } = await computeWorkspaceSnapshot({ cwd: flags.cwd, files: fileList });
+  emitSafeJson(snap);
 }
 
 function usageText() {
@@ -2678,7 +2934,7 @@ function usageText() {
     '  node prepare_review.mjs set-policy --preset default|strict-claude|china-models [--global|--workspace] [--cwd <dir>]',
     '  node prepare_review.mjs roster [--host <id>] [--preset quick|standard|broad|full] [--count 1..10] [--cwd <dir>] [--include-claude] [--claude-opt-in-only] [--allow-unsandboxed-cursor] [--strict-english]',
     '  node prepare_review.mjs preflight --to <target> --cwd <dir> --prompt-file <file> [--backend auto|cospan|openai-compat] [--model <id>] [--effort <lvl>] [--raw] [--continue-id <id>] [--continue-session <file>] [--prior-summary <file>] [--include-claude] [--claude-opt-in-only] [--allow-unsandboxed-cursor] [--allow-attention] [--strict-english]',
-    '  node prepare_review.mjs run-batch --spec <batch.json> --out <dir> [--include-claude] [--claude-opt-in-only] [--allow-unsandboxed-cursor] [--allow-attention] [--strict-english-output] [--strict-english]',
+    '  node prepare_review.mjs run-batch --spec <batch.json> --out <dir> [--include-claude] [--claude-opt-in-only] [--allow-unsandboxed-cursor] [--allow-attention] [--allow-sensitive] [--strict-english-output] [--strict-english]',
     '  node prepare_review.mjs check-english <file> [--strict-english]',
     '  node prepare_review.mjs scaffold-dir [--label <slug>] [--out <base-dir>] [--workspace <dir>] [--strict-english]',
     '  node prepare_review.mjs snapshot --cwd <dir> [--files <p1,p2,...>] [--strict-english]',

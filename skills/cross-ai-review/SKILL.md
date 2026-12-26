@@ -164,9 +164,15 @@ Follow [providers-and-backends.md](./references/providers-and-backends.md):
      `> "<scratch>/r1-batch.log" 2>&1` on POSIX shells) so host task-log guards
      stay happy and Windows Job Objects stay alive until all workers settle.
    - `run-batch` enforces fatal out-of-workspace `--out` protection before
-     creating any file, pins verified models, feeds exact verified Buffers via
-     `--stdin` for `cospan`, executes API calls concurrently via native `fetch`,
-     handles `wait` exit `2` in-process, and validates non-empty UTF-8 outputs.
+     creating any file, verifies pre/post workspace `snapshot_digest` drift
+     (and optional `expected_snapshot_digest`), blocks sensitive files and
+     high-confidence secrets from remote APIs unless `--allow-sensitive` is
+     explicitly passed, wraps untrusted API files/diffs in per-payload random
+     nonce fences (`<untrusted_file_<nonce>>`), caps batch size and API
+     concurrency with bounded 429/502/503 retries, summarizes `total_usage`,
+     pins verified models, feeds exact verified Buffers via `--stdin` for
+     `cospan`, handles `wait` exit `2` in-process, and validates non-empty
+     UTF-8 outputs (flagging missing verdict enums via `structure_warning`).
 2. **Complete Host's Independent Blind Audit BEFORE Reading External Results**:
    - Form and record your own findings before opening `<scratch>/r1-results/`.
      Label authored artifacts `[host-author]`.

@@ -229,7 +229,7 @@ if (cmd === 'send' || cmd === 'continue') {
     target,
     cwd,
     status: 'done',
-    readonly: cmd === 'continue' ? Boolean(prior.readonly) : hasFlag('--readonly'),
+    readonly: process.env.MOCK_MISMATCH_READONLY === '1' ? false : (cmd === 'continue' ? Boolean(prior.readonly) : hasFlag('--readonly')),
     permissions: hasFlag('--restricted') ? 'restricted' : 'unrestricted',
     raw: cmd === 'continue' ? Boolean(prior.raw) : hasFlag('--raw'),
     model: resolved.model,
@@ -271,7 +271,10 @@ if (cmd === 'result') {
   process.exit(0);
 }
 
-if (cmd === 'cancel') process.exit(0);
+if (cmd === 'cancel') {
+  fs.appendFileSync(path.join(trajDir, 'cancelled.log'), String(args[1] || '') + '\\n', 'utf8');
+  process.exit(0);
+}
 process.exit(1);
 `,
     'utf8'

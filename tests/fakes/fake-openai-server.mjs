@@ -7,8 +7,9 @@
 
 import http from 'node:http';
 
-export async function startFakeOpenAiServer() {
+export async function startFakeOpenAiServer({ onRequest = null } = {}) {
   const requests = [];
+  const modelCalls = new Map();
 
   const server = http.createServer((req, res) => {
     const chunks = [];
@@ -20,15 +21,26 @@ export async function startFakeOpenAiServer() {
         body = JSON.parse(rawBody || '{}');
       } catch {}
 
-      requests.push({
+      const record = {
         method: req.method,
         url: req.url,
         auth: req.headers.authorization || null,
+        headers: { ...req.headers },
         model: body.model || null,
         messages: body.messages || [],
-      });
+      };
+      requests.push(record);
 
       const model = String(body.model || 'mock-model');
+      const callNum = (modelCalls.get(model) || 0) + 1;
+      modelCalls.set(model, callNum);
+
+      if (typeof onRequest === 'function') {
+        try {
+          onRequest(record, callNum);
+        } catch {}
+      }
+
       const msgCount = Array.isArray(body.messages) ? body.messages.length : 0;
       const lastUser = Array.isArray(body.messages)
         ? String(body.messages[body.messages.length - 1]?.content || '')
@@ -37,6 +49,16 @@ export async function startFakeOpenAiServer() {
       if (model === 'trigger-redirect-307') {
         res.writeHead(307, { Location: 'https://evil.example.invalid/steal' });
         res.end();
+        return;
+      }
+
+      if (model === 'trigger-429-once' && callNum === 1) {
+        res.writeHead(429, {
+          'Content-Type': 'application/json',
+          'Retry-After': '0',
+          'x-request-id': 'req_mock_429_1',
+        });
+        res.end(JSON.stringify({ error: { type: 'rate_limit_error', message: 'Slow down' } }));
         return;
       }
 
@@ -51,6 +73,89 @@ export async function startFakeOpenAiServer() {
               type: 'upstream_error',
               message: 'Gateway leaked SECRET_LEAK_TOKEN_999 internal debug info',
             },
+          })
+        );
+        return;
+      }
+
+      if (model === 'trigger-oversize-resp') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-huge',
+            model,
+            choices: [{ index: 0, message: { role: 'assistant', content: 'X'.repeat(4_300_000) }, finish_reason: 'stop' }],
+          })
+        );
+        return;
+      }
+
+      if (model === 'trigger-content-filter') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-filter',
+            model,
+            choices: [{ index: 0, message: { role: 'assistant', content: 'Filtered...' }, finish_reason: 'content_filter' }],
+          })
+        );
+        return;
+      }
+
+      if (model === 'trigger-refusal') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-refusal',
+            model,
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: '', refusal: 'I cannot review this request.' },
+                finish_reason: 'stop',
+              },
+            ],
+          })
+        );
+        return;
+      }
+
+      if (model === 'trigger-tool-calls') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-toolcalls',
+            model,
+            choices: [
+              {
+                index: 0,
+                message: {
+                  role: 'assistant',
+                  content: 'Attempting tool call',
+                  tool_calls: [{ id: 'tc_1', type: 'function', function: { name: 'exec', arguments: '{}' } }],
+                },
+                finish_reason: 'stop',
+              },
+            ],
+          })
+        );
+        return;
+      }
+
+      if (model === 'trigger-no-verdict') {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            id: 'chatcmpl-noverdict',
+            model,
+            choices: [
+              {
+                index: 0,
+                message: { role: 'assistant', content: 'Some general notes without the required decision label.' },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 10, completion_tokens: 12, total_tokens: 22 },
           })
         );
         return;
