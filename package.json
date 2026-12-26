@@ -35,6 +35,8 @@
   "scripts": {
     "test": "node tests/run-tests.mjs",
     "verify": "node tests/run-tests.mjs",
+    "eval": "node evals/run-evals.mjs",
+    "eval:mock": "node evals/run-evals.mjs --mock",
     "install-skill": "node scripts/install.mjs"
   },
   "files": [
@@ -42,6 +44,7 @@
     "scripts/",
     "examples/",
     "tests/",
+    "evals/",
     "README.md",
     "README.zh-CN.md",
     "LICENSE"
