@@ -1,0 +1,42 @@
+{
+  "policy": {
+    "claude_opt_in_only": true,
+    "claude_english_only": true,
+    "allow_unsandboxed_windows_cursor": false
+  },
+  "default_panel": {
+    "preset": "broad",
+    "preferred_order": [
+      "deepseek",
+      "qwen",
+      "glm",
+      "kimi",
+      "minimax",
+      "doubao",
+      "dsh",
+      "codex",
+      "agy",
+      "ollama"
+    ]
+  },
+  "providers": {
+    "deepseek": {
+      "model": "deepseek-reasoner"
+    },
+    "qwen": {
+      "model": "qwen3-max"
+    },
+    "glm": {
+      "model": "glm-5"
+    },
+    "kimi": {
+      "model": "kimi-k2.5"
+    },
+    "minimax": {
+      "model": "MiniMax-M2.5"
+    },
+    "doubao": {
+      "model": "doubao-seed-1-6-thinking"
+    }
+  }
+}

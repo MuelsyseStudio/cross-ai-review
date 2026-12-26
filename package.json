@@ -1,0 +1,49 @@
+{
+  "name": "cross-ai-review",
+  "version": "1.0.0",
+  "description": "Independent multi-AI cross-review, blind peer audit, and two-round adversarial cross-examination skill across CLI coding agents and OpenAI-compatible global/Chinese/local models.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://github.com/MuelsyseStudio/cross-ai-review#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/MuelsyseStudio/cross-ai-review.git"
+  },
+  "bugs": {
+    "url": "https://github.com/MuelsyseStudio/cross-ai-review/issues"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "keywords": [
+    "ai-agent",
+    "agent-skill",
+    "code-review",
+    "cross-ai-review",
+    "multi-model",
+    "antigravity",
+    "codex",
+    "claude-code",
+    "deepseek",
+    "qwen",
+    "glm",
+    "kimi",
+    "minimax",
+    "mistral",
+    "ollama"
+  ],
+  "scripts": {
+    "test": "node tests/run-tests.mjs",
+    "verify": "node tests/run-tests.mjs",
+    "install-skill": "node scripts/install.mjs"
+  },
+  "files": [
+    "skills/",
+    "scripts/",
+    "examples/",
+    "tests/",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ]
+}

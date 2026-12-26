@@ -1,0 +1,25 @@
+{
+  "policy": {
+    "claude_opt_in_only": true,
+    "claude_english_only": true,
+    "allow_unsandboxed_windows_cursor": false
+  },
+  "default_panel": {
+    "preset": "standard",
+    "preferred_order": [
+      "codex",
+      "dsh",
+      "deepseek",
+      "qwen",
+      "glm",
+      "kimi",
+      "agy",
+      "mistral",
+      "minimax",
+      "doubao",
+      "ollama",
+      "cursor"
+    ]
+  },
+  "providers": {}
+}

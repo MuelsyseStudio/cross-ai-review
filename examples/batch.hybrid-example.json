@@ -1,0 +1,42 @@
+{
+  "send_timeout": "15m",
+  "jobs": [
+    {
+      "label": "codex",
+      "backend": "cospan",
+      "to": "codex",
+      "cwd": "/path/to/your/repo",
+      "prompt_file": "/tmp/cross-ai-review/r1-codex.md"
+    },
+    {
+      "label": "deepseek-api",
+      "backend": "openai-compat",
+      "to": "deepseek",
+      "cwd": "/path/to/your/repo",
+      "prompt_file": "/tmp/cross-ai-review/r1-api.md",
+      "model": "deepseek-reasoner",
+      "context_files": ["src/auth.ts", "src/session.ts"],
+      "include_git_diff": true
+    },
+    {
+      "label": "qwen-api",
+      "backend": "openai-compat",
+      "to": "qwen",
+      "cwd": "/path/to/your/repo",
+      "prompt_file": "/tmp/cross-ai-review/r1-api.md",
+      "model": "qwen3-max",
+      "context_files": ["src/auth.ts", "src/session.ts"],
+      "include_git_diff": true
+    },
+    {
+      "label": "kimi-api",
+      "backend": "openai-compat",
+      "to": "kimi",
+      "cwd": "/path/to/your/repo",
+      "prompt_file": "/tmp/cross-ai-review/r1-api.md",
+      "model": "kimi-k2.5",
+      "context_files": ["src/auth.ts", "src/session.ts"],
+      "include_git_diff": true
+    }
+  ]
+}
