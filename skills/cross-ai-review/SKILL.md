@@ -1,46 +1,88 @@
 ---
 name: cross-ai-review
 description: >-
-  Orchestrate independent multi-AI cross-reviews, blind peer audits, and optional
-  two-round adversarial cross-examination across diverse global, Chinese, European,
-  and local model families—combining CLI coding harnesses via cospan (Antigravity,
-  Codex, Claude Code, DeepSeek Harness, Cursor) with OpenAI-compatible API and
-  local models (DeepSeek, Qwen, GLM, Kimi, MiniMax, Doubao, Mistral, OpenRouter,
-  Ollama/vLLM, and custom endpoints). Supports both engineering/code/architecture
-  reviews and document/proposal/research/decision audits, deduplicating findings
-  into consensus, verified single-AI catches, and evidence-backed arbitration.
-  Use when the user asks for cross-AI review, multi-model peer audit, second/third
-  opinions from different AIs, blind review, or adversarial debate before shipping
-  code or finalizing important plans/reports. Do not use for single-AI self-review
-  or direct code editing without review.
+  Orchestrate independent multi-AI cross-reviews, rigorous blind peer audits,
+  flexible on-demand read-only quick reviews, and optional two-round adversarial
+  cross-examination across diverse global, Chinese, European, and local model
+  families—combining CLI coding harnesses via cospan (Antigravity, Codex, Claude
+  Code, DeepSeek Harness, Cursor), built-in zero-dependency ACP stdio CLI agents
+  (Gemini CLI, Qwen Code, Kimi Code, MiniMax Code, CodeBuddy, DeepSeek Harness
+  ACP, Grok Build, OpenCode, Hermes, pi, and custom ACP agents), and
+  OpenAI-compatible API / local models (DeepSeek, Qwen, GLM, Kimi, MiniMax,
+  Doubao, Mistral, OpenRouter, Ollama/vLLM, and custom endpoints). Supports both
+  engineering/code/architecture reviews and document/proposal/research/decision
+  audits, deduplicating findings into consensus, verified single-AI catches, and
+  evidence-backed arbitration. Use when the user asks for cross-AI review,
+  multi-model peer audit, quick read-only second opinion from a named model,
+  blind review, or adversarial debate before shipping code or finalizing
+  important plans/reports. Strictly read-only: do not use for code-editing task
+  delegation or direct edits without review.
 ---
 
 # Cross-AI Review (`cross-ai-review`)
 
-Run structured, low-bias peer reviews across independent AI model families
-(US, Chinese, European, and local open-weight models), then synthesize findings
-into an evidence-backed arbitration verdict. Requires **Node.js >= 20** (zero
-external npm dependencies).
+Run structured, low-bias **strictly read-only** peer reviews across independent
+AI model families (US, Chinese, European, and local open-weight models) across
+three zero-dependency backends (`cospan`, built-in `acp`, and `openai-compat`),
+then synthesize findings into an evidence-backed verdict. Requires
+**Node.js >= 20** (zero external npm dependencies).
+
+## Two Read-Only Review Workflows
+
+1. **Rigorous Blind Cross-Review (`run-batch`, default for high-stakes audits)**:
+   - Multi-family parallel blind audit over a frozen SHA-256 snapshot.
+   - Host completes its own blind audit **before** reading external deliverables.
+   - Supports optional Round-2 adversarial cross-examination (`deep` mode) and
+     full Chair arbitration report.
+2. **Flexible Quick Review (`quick-review`, for fast named read-only dispatch)**:
+   - Single-command on-demand read-only dispatch to one or more named ACP, API,
+     or CLI reviewers (`--to gemini-cli` or `--to qwen-code,deepseek`) without
+     manually authoring a `batch.json` or scratch directory.
+   - Enforces the **exact same security invariants** as `run-batch`: recursion
+     guard, out-of-workspace `--out`, pre/post SHA-256 snapshot drift checks,
+     outbound secret guard, ACP permission policy, and Claude guardrails.
+   - Strictly read-only—never edits workspace files or delegates coding tasks.
 
 ## Core Principles
 
 1. **True Blindness & Audit Ordering**:
    - External reviewers inspect the exact same neutral scope, snapshot digest,
      and rubric without seeing the host AI's conclusions or each other's outputs.
-   - Complete the host's own independent blind audit **BEFORE** reading any
-     external reviewer's deliverable (never open external outputs or call
-     blocking `cospan_wait` before forming your own unanchored view).
-2. **Read-Only Isolation Across Both Backends**:
+   - In rigorous blind mode, complete the host's own independent blind audit
+     **BEFORE** reading any external reviewer's deliverable.
+2. **Read-Only Isolation Across All Three Backends**:
    - **CLI Harnesses (`cospan`)**: Every Round-1 dispatch MUST pass BOTH
      `--readonly --restricted` (`readonly: true, restricted: true` in MCP).
      Maintain `restricted` on Round 2. Windows Cursor lacks an OS read-only
      sandbox and is excluded by default unless explicitly enabled.
+   - **Built-In ACP Stdio Agents (`acp`, zero extra plugins)**:
+     - Client declares `fs: { readTextFile: false, writeTextFile: false }` and
+       `terminal: false`, rejecting unexpected server-to-client RPC calls
+       (such as `fs/write_text_file`) with `-32601`.
+     - **Default `policy.acp_permission_mode: "readonly"` (Smart Read-Only
+       Anti-Write)**: allows `read`/`search`/`think` and verified safe read-only
+       inspection commands (`git status`, `git diff`, `git log`, `rg`, `cat`,
+       `ls`, safe `find`), while denying `edit`/`delete`/`move`/`fetch`/unknown
+       tools and mutating or shell-chained `execute` commands.
+     - **Opt-In `policy.acp_permission_mode: "allow-all"`** (via trusted user
+       config or `--acp-permission-mode allow-all` / `--allow-acp-all-permissions`):
+       grants ACP permission prompts for maximum tool compatibility, backed by
+       mandatory pre/post SHA-256 `snapshot_guard` drift failure (`snapshot_drifted: true`).
+       Not an OS hard sandbox—do NOT use `allow-all` on untrusted repositories.
+     - Requires strict `stopReason === "end_turn"` (truncation/refusal/null fails
+       closed) and verifies active model against Claude guardrails BEFORE
+       sending `session/prompt`.
    - **OpenAI-Compatible API / Local Models (`openai-compat`)**: Inherently
      read-only (zero filesystem or shell write tools). `context_files` are
      canonicalized via `realpath` and strictly bounded inside the reviewed
-     repository root (rejecting external paths and escaping symlinks), and
-     responses must complete cleanly (`finish_reason` checked for truncation or
-     filtering).
+     repository root; `include_git_diff: true` captures staged, unstaged, AND
+     untracked new UTF-8 files (while safely omitting binary/non-regular/symlink
+     entries and blocking sensitive paths/secrets); responses must complete
+     cleanly (`finish_reason` checked).
+   - **Recursion & Host-Env Hygiene**: All spawned children scrub host session
+     variables (`ANTIGRAVITY_*`, `CLAUDECODE`, `CLAUDE_CODE_*`, `CODEX_*`,
+     `CURSOR_*`) and set `CROSS_AI_REVIEW_ACTIVE=1`; nested dispatches fail
+     closed with `E_RECURSIVE_DISPATCH_BLOCKED`.
    - Never modify workspace files during a review; wait for user approval before
      applying fixes.
 3. **True Cross-Family Diversity (Plus Optional Same-Host Fresh-Context Blind Review)**:
@@ -73,9 +115,11 @@ external npm dependencies).
      providers) via `set-policy`:
      `node "<skill-dir>/scripts/prepare_review.mjs" set-policy --preset <default|strict-claude|china-models> --global`
    - **Untrusted Workspace Config Protection**: `<workspace>/.cross-ai-review/config.json`
-     inside a reviewed repo is treated as untrusted—its `providers` overrides are
-     ignored (preventing API key or payload exfiltration) and its `policy` can
-     only tighten (never weaken) global guardrails.
+     inside a reviewed repo is treated as untrusted—its `providers` and
+     `acp_agents` overrides are ignored (preventing API key exfiltration or
+     untrusted command execution) and its `policy` can only tighten (never
+     weaken) global guardrails (including never relaxing `acp_permission_mode`
+     from `readonly` to `allow-all`).
    - **`policy.claude_opt_in_only`** *(default `false`; `true` in `strict-claude`
      and `china-models` presets, or via `--claude-opt-in-only`)*: When `true`,
      NEVER invoke `claude` or any Claude-family model (`claude-*`, `opus`,
@@ -113,14 +157,37 @@ external npm dependencies).
    - **Panel Size** (`--preset` or `--count`): `quick` (`1`), `standard` (`2`,
      default), `broad` (`3`), `full` (all ready diverse externals).
 
-3. **Discover Ready Reviewers (CLI + API + Local)**:
+3. **Discover Ready Reviewers (CLI + ACP + API + Local)**:
    ```bash
-   node "<skill-dir>/scripts/prepare_review.mjs" roster --host <current-host> --cwd "<workspace-root>" [--preset standard] [--count <n>] [--include-claude]
+   node "<skill-dir>/scripts/prepare_review.mjs" roster [--host <current-host>] --cwd "<workspace-root>" [--preset standard] [--count <n>] [--include-claude]
    ```
-   *(To run an explicit same-host fresh-context blind review—e.g., `agy --model carbon --effort high` or `agy --model neon --effort xhigh` while working inside Antigravity—include that target directly in `preflight` / `r1-batch.json`, alone or alongside other model families.)*
+   *(`--host` auto-detects from host session environment variables if omitted. To inspect live models/efforts exposed by an ACP agent, run `prepare_review.mjs models --to <acp-target> --cwd "<workspace-root>"`. To run an explicit same-host fresh-context blind review—e.g., `agy --model carbon --effort high` or `agy --model neon --effort xhigh` while working inside Antigravity—include that target directly in `preflight` / `r1-batch.json` / `quick-review`, alone or alongside other model families.)*
    Read [providers-and-backends.md](./references/providers-and-backends.md) for
-   the complete 14+ provider matrix, API env vars, custom provider config, and
-   `run-batch` orchestration recipes.
+   the complete 24+ reviewer matrix (`cospan`, built-in `acp`, `openai-compat`),
+   API env vars, custom config, `quick-review`, and `run-batch` recipes.
+
+---
+
+## Fast Path: Flexible Read-Only Quick Review (`quick-review`)
+
+When the user wants a fast, flexible read-only check from one or more named
+models without setting up a full multi-file batch spec:
+
+```bash
+node "<skill-dir>/scripts/prepare_review.mjs" quick-review \
+  --to gemini-cli,deepseek \
+  --cwd "<workspace-root>" \
+  --include-git-diff \
+  --prompt "Audit the uncommitted changes for correctness, edge cases, and security risks."
+```
+
+- Automatically creates an out-of-workspace output directory (or validates an
+  explicit `--out` strictly outside the workspace), runs preflight, enforces
+  pre/post SHA-256 snapshot drift checks, and saves reusable session files for
+  follow-ups (`--continue-session` / `--continue-id`).
+- Add `--acp-permission-mode allow-all` (or `--allow-acp-all-permissions`) only
+  on trusted repositories when an ACP agent needs broader tool permissions.
+- Always verify returned claims directly against primary files before reporting.
 
 ---
 
@@ -195,10 +262,10 @@ Follow [providers-and-backends.md](./references/providers-and-backends.md):
      `"prior_summary": "<r1-results/batch-summary.json>"` when Claude English
      isolation is enabled). Enforces identical `cwd`/worktree, identical model
      family, and prior `readonly`/`restricted` invariants.
-   - For `openai-compat` reviewers: pass `"continue_session": "<r1-results/sessions/...session.json>"`
-     (versioned, integrity-hashed envelope verifying provider, model family,
-     `repo_root`, and—under strict mode—full English history while rebuilding the
-     trusted system prompt).
+   - For `openai-compat` and `acp` reviewers: pass `"continue_session": "<r1-results/sessions/...>"`
+     (versioned, integrity-hashed envelope verifying target/provider, model
+     family, `repo_root`, `cwd` for ACP, and—under strict mode—English
+     isolation verification).
    - Send ONLY contested points, P0/P1 single-source catches, and conflicting
      fixes using the Round-2 template (`CONCEDE` / `REFUTE` / `REFINE`).
 

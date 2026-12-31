@@ -10,10 +10,11 @@ Single-AI self-review suffers from confirmation bias and shared blind spots. `cr
 
 ## Highlights
 
-- **Dual-Backend Architecture (Works With or Without `cospan`)**
-  - **Agentic CLI Harnesses (`cospan`)**: Antigravity (`agy` / Gemini), OpenAI Codex (`codex`), Anthropic Claude Code (`claude`), DeepSeek Harness (`dsh`), and Cursor Agent (`cursor`)—full codebase navigation under `--readonly --restricted`.
-  - **OpenAI-Compatible API & Local Models (Zero Extra Installs)**: Native Node 20 `fetch` support for **DeepSeek**, **Alibaba Qwen (DashScope)**, **Zhipu GLM**, **Moonshot Kimi**, **MiniMax**, **ByteDance Doubao (Ark)**, **Mistral AI (EU)**, **OpenRouter**, **Ollama / vLLM / LM Studio (100% local)**, and any custom OpenAI-compatible endpoint.
-  - Mix CLI harnesses and API/local reviewers inside **one unified parallel `run-batch` execution**—including Round-2 multi-turn debate across both backends!
+- **Tri-Backend Read-Only Architecture (Works With or Without `cospan`)**
+  - **Agentic CLI Harnesses (`cospan`, optional)**: Antigravity (`agy` / Gemini), OpenAI Codex (`codex`), Anthropic Claude Code (`claude`), DeepSeek Harness (`dsh`), and Cursor Agent (`cursor`)—full codebase navigation under `--readonly --restricted`.
+  - **Built-In ACP Stdio CLI Agents (`acp`, zero external plugins)**: Native Node 20 JSON-RPC 2.0 ACP client auto-discovering **Gemini CLI (`gemini-cli`)**, **Qwen Code (`qwen-code`)**, **Kimi Code (`kimi-code`)**, **MiniMax Code (`minimax-code`)**, **CodeBuddy (`codebuddy`)**, **DeepSeek Harness ACP (`dsh-acp`)**, **Grok Build (`grok-build`)**, **OpenCode (`opencode`)**, **Hermes (`hermes`)**, **pi (`pi-acp`)**, plus custom `acp_agents`. Defaults to smart read-only anti-write permission filtering (`acp_permission_mode: "readonly"`), with opt-in `allow-all` backed by pre/post SHA-256 snapshot drift checks, live `models` discovery, and Round-2 `session/resume` / `session/load`.
+  - **OpenAI-Compatible API & Local Models (Zero Extra Installs)**: Native Node 20 `fetch` support for **DeepSeek**, **Alibaba Qwen (DashScope)**, **Zhipu GLM**, **Moonshot Kimi**, **MiniMax**, **ByteDance Doubao (Ark)**, **Mistral AI (EU)**, **OpenRouter**, **Ollama / vLLM / LM Studio (100% local)**, and any custom OpenAI-compatible endpoint. `include_git_diff: true` captures staged, unstaged, AND untracked new UTF-8 files while blocking sensitive paths/secrets and safely omitting binary/symlink entries.
+  - Mix `cospan`, `acp`, and `openai-compat` reviewers inside **one unified parallel `run-batch` execution**—or use **`quick-review`** for fast, flexible single-command read-only dispatches!
 - **Dual Review Modes**:
   - **Code & Engineering**: git diffs, PRs, architecture, security, concurrency, migrations, and untested failure paths.
   - **Document & Decision**: technical/product proposals, equity/research reports, business analyses, SOPs (math/consistency checks, hidden assumptions, steelman counter-arguments, and unverified external claims).
@@ -26,12 +27,12 @@ Single-AI self-review suffers from confirmation bias and shared blind spots. `cr
   - Need strict opt-in + English-only Claude isolation? Switch to `strict-claude` preset in one command (`claude_opt_in_only: true`, `claude_english_only: true`, zero unsolicited `claude --version` probing, BOM-free allowlist validation, standalone ASCII staging directory, and automatic quarantine with `deliverable_file: null`).
 - **Battle-Tested Engineering Hygiene**:
   - Zero npm dependencies; runs on Windows (PowerShell 5.1 safe, no GB2312 mojibake, Windows Job Object safe), macOS, and Linux.
-  - Real pre/post `snapshot` SHA-256 verification (`GIT_OPTIONAL_LOCKS=0`, `--no-ext-diff --no-textconv`, `-z --full-name`).
-  - Fatal out-of-workspace `--out` protection, prompt-injection `<untrusted_file>` data boundaries, and zero-TOCTOU `--stdin` delivery.
+  - Real pre/post `snapshot` SHA-256 verification (`GIT_OPTIONAL_LOCKS=0`, `--no-ext-diff --no-textconv`, `-z --full-name`), outbound secret guard, recursion circuit-breaker (`CROSS_AI_REVIEW_ACTIVE=1`), and automatic host session env scrubbing.
+  - Fatal out-of-workspace `--out` protection, randomized nonce `<untrusted_file_<nonce>>` prompt-injection boundaries, and zero-TOCTOU `--stdin` delivery.
 
 ---
 
-## Supported Reviewers (14+ Built-In + Custom)
+## Supported Reviewers (24+ Built-In + Custom)
 
 | Reviewer | Backend | Region | Model Family | Setup Requirement |
 | :--- | :--- | :--- | :--- | :--- |
@@ -40,6 +41,15 @@ Single-AI self-review suffers from confirmation bias and shared blind spots. `cr
 | `claude` | `cospan` CLI | US | Anthropic Claude | `cospan` + Claude Code CLI |
 | `dsh` | `cospan` CLI | CN | DeepSeek | `cospan` + DeepSeek Harness |
 | `cursor` | `cospan` CLI | US | Multi-family (`grok`, `composer`, etc.) | `cospan` + Cursor CLI *(non-Windows sandboxed)* |
+| `gemini-cli` | Built-in ACP | US | Google Gemini | `gemini` CLI on `PATH` |
+| `qwen-code` | Built-in ACP | CN | Alibaba Qwen | `qwen` CLI on `PATH` |
+| `kimi-code` | Built-in ACP | CN | Moonshot Kimi | `kimi` CLI on `PATH` |
+| `minimax-code` | Built-in ACP | CN | MiniMax | `mcode` CLI on `PATH` |
+| `codebuddy` | Built-in ACP | CN | CodeBuddy | `codebuddy` or `cbc` CLI on `PATH` |
+| `dsh-acp` | Built-in ACP | CN | DeepSeek | `dsh` CLI on `PATH` (no `cospan` needed) |
+| `grok-build` | Built-in ACP | US | xAI Grok | `grok` CLI on `PATH` |
+| `opencode` / `hermes` / `pi-acp` | Built-in ACP | Global | Multi-model | Respective CLI on `PATH` |
+| *Custom ACP* | Built-in ACP | Any | Custom stdio ACP CLI | Add under `acp_agents` in `~/.cross-ai-review/config.json` |
 | `deepseek` | OpenAI-compat API | CN | DeepSeek (`deepseek-reasoner`) | `DEEPSEEK_API_KEY` |
 | `qwen` | OpenAI-compat API | CN | Alibaba Qwen (`qwen3-max`) | `DASHSCOPE_API_KEY` |
 | `glm` | OpenAI-compat API | CN | Zhipu GLM (`glm-5`) | `ZHIPU_API_KEY` |
@@ -108,11 +118,18 @@ Once installed, ask your agent directly:
 
 > **Same-host blind review note**: `roster --host <current-host>` skips the current host from automatic defaults to maximize cross-family diversity, while `preflight` and `run-batch` directly allow explicit same-host dispatches (a fresh headless session removes context-anchoring bias; pair with another model family for high-stakes releases to also eliminate shared model priors).
 
-### 4. Programmatic / Hybrid Batch Example
-
-See [`examples/batch.hybrid-example.json`](./examples/batch.hybrid-example.json) for mixing `cospan` CLI harnesses with OpenAI-compatible API reviewers in a single parallel run:
+### 4. Flexible Quick Review, Live ACP Models & Hybrid Batch
 
 ```bash
+# Inspect live models/efforts exposed by an installed ACP agent:
+node skills/cross-ai-review/scripts/prepare_review.mjs models --to gemini-cli --cwd /path/to/repo
+
+# One-command flexible read-only quick review (supports ACP, API, and cospan):
+node skills/cross-ai-review/scripts/prepare_review.mjs quick-review \
+  --to gemini-cli,deepseek --cwd /path/to/repo --include-git-diff \
+  --prompt "Audit the uncommitted diff for bugs and security risks."
+
+# Full rigorous blind batch mixing cospan, ACP, and OpenAI-compat API reviewers:
 node skills/cross-ai-review/scripts/prepare_review.mjs run-batch \
   --spec examples/batch.hybrid-example.json \
   --out /tmp/cross-ai-review-out
@@ -127,7 +144,8 @@ node skills/cross-ai-review/scripts/prepare_review.mjs run-batch \
   "policy": {
     "claude_opt_in_only": false,
     "claude_english_only": false,
-    "allow_unsandboxed_windows_cursor": false
+    "allow_unsandboxed_windows_cursor": false,
+    "acp_permission_mode": "readonly"
   },
   "default_panel": {
     "preset": "standard",
@@ -147,14 +165,14 @@ node skills/cross-ai-review/scripts/prepare_review.mjs run-batch \
 ```
 
 - Never commit raw API keys into `config.json`—always store only the environment variable name (`api_key_env`).
-- Workspace `.cross-ai-review/config.json` files inside reviewed repositories are treated as untrusted: they cannot override `providers` endpoints/keys or weaken global security policy.
+- Workspace `.cross-ai-review/config.json` files inside reviewed repositories are treated as untrusted: they cannot override `providers` endpoints/keys, register `acp_agents`, or weaken global security policy (including relaxing `acp_permission_mode` from `readonly` to `allow-all`).
 - See [`examples/`](./examples/) for ready-to-use `default`, `strict-claude`, and `china-models` templates.
 
 ---
 
 ## Testing & Verification
 
-Run the zero-key, offline, cross-platform test suite (includes a local loopback mock OpenAI-compatible HTTP server and a standalone mock `cospan` fixture):
+Run the zero-key, offline, cross-platform test suite (includes local mock OpenAI-compatible HTTP server, mock ACP JSON-RPC 2.0 agent, and standalone mock `cospan` fixture):
 
 ```bash
 npm test

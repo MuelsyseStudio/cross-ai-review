@@ -151,7 +151,8 @@ function policiesEqual(a, b) {
   return (
     Boolean(a.claude_opt_in_only) === Boolean(b.claude_opt_in_only) &&
     Boolean(a.claude_english_only) === Boolean(b.claude_english_only) &&
-    Boolean(a.allow_unsandboxed_windows_cursor) === Boolean(b.allow_unsandboxed_windows_cursor)
+    Boolean(a.allow_unsandboxed_windows_cursor) === Boolean(b.allow_unsandboxed_windows_cursor) &&
+    String(a.acp_permission_mode || 'readonly') === String(b.acp_permission_mode || 'readonly')
   );
 }
 

@@ -11,9 +11,67 @@ import os from 'node:os';
 import path from 'node:path';
 
 export const SESSION_ENVELOPE_VERSION = 1;
+export const RECURSION_ENV_VAR = 'CROSS_AI_REVIEW_ACTIVE';
+export const ACP_PERMISSION_MODES = Object.freeze(['readonly', 'allow-all']);
+const ACP_PERMISSION_MODE_SET = new Set(ACP_PERMISSION_MODES);
 const DEFAULT_MAX_RESPONSE_BYTES = 4 * 1024 * 1024; // 4 MiB cap on HTTP response body
+const MAX_UNTRACKED_DIFF_FILES = 50;
 const RETRYABLE_HTTP_STATUSES = new Set([429, 502, 503]);
 const FENCE_NONCE_RE = /^[0-9a-f]{8,32}$/;
+
+export const HOST_SESSION_ENV_VARS = Object.freeze([
+  'ANTIGRAVITY_AGENT',
+  'ANTIGRAVITY_CONVERSATION_ID',
+  'CLAUDECODE',
+  'CLAUDE_CODE_ENTRYPOINT',
+  'CLAUDE_CODE_SSE_PORT',
+  'CODEX_THREAD_ID',
+  'CODEX_CI',
+  'CODEX_SANDBOX',
+  'CODEX_MANAGED_BY_NPM',
+  'CURSOR_AGENT',
+  'CURSOR_TRACE_ID',
+  'CURSOR_SESSION_ID',
+]);
+
+const HOST_SESSION_ENV_VARS_LOWER = new Set(HOST_SESSION_ENV_VARS.map((k) => k.toLowerCase()));
+const HOST_SESSION_PREFIX_RE = /^(?:ANTIGRAVITY_|CLAUDE_CODE_|CODEX_|CURSOR_)/i;
+const PRESERVED_CREDENTIAL_SUFFIX_RE = /_(?:API_KEY)$/i;
+
+export function detectHostFromEnv(env = process.env) {
+  const byLower = new Map();
+  for (const [k, v] of Object.entries(env || {})) {
+    if (v) byLower.set(k.toLowerCase(), v);
+  }
+  if (byLower.get('antigravity_agent') || byLower.get('antigravity_conversation_id')) return 'agy';
+  if (byLower.get('claudecode') || byLower.get('claude_code_entrypoint')) return 'claude';
+  if (byLower.get('codex_thread_id') || byLower.get('codex_ci') || byLower.get('codex_sandbox')) return 'codex';
+  if (byLower.get('cursor_agent') || byLower.get('cursor_session_id') || byLower.get('cursor_trace_id')) return 'cursor';
+  return null;
+}
+
+export function buildChildProcessEnv({ baseEnv = process.env, extra = {}, markActive = true } = {}) {
+  const env = { ...baseEnv };
+  for (const key of Object.keys(env)) {
+    const low = key.toLowerCase();
+    if (
+      HOST_SESSION_ENV_VARS_LOWER.has(low) ||
+      (HOST_SESSION_PREFIX_RE.test(key) && !PRESERVED_CREDENTIAL_SUFFIX_RE.test(key))
+    ) {
+      delete env[key];
+    }
+  }
+  Object.assign(env, extra);
+  env.GIT_OPTIONAL_LOCKS = '0';
+  if (markActive) env[RECURSION_ENV_VAR] = '1';
+  if (env.COSPAN_CONFIG) env.COSPAN_CONFIG = path.resolve(env.COSPAN_CONFIG);
+  return env;
+}
+
+export function isRecursiveDispatchActive(env = process.env) {
+  const raw = String(env?.[RECURSION_ENV_VAR] ?? '').trim().toLowerCase();
+  return raw === '1' || raw === 'true' || raw === 'yes';
+}
 
 const SAFE_ENV_SUFFIXES = new Set(['example', 'sample', 'template', 'dist', 'schema', 'defaults']);
 const SENSITIVE_EXTS = new Set(['.pem', '.key', '.p12', '.pfx', '.jks', '.keystore', '.kdbx', '.ovpn', '.ppk']);
@@ -169,6 +227,7 @@ export const DEFAULT_USER_CONFIG = Object.freeze({
     claude_opt_in_only: false,
     claude_english_only: false,
     allow_unsandboxed_windows_cursor: false,
+    acp_permission_mode: 'readonly',
   },
   default_panel: {
     preset: 'standard',
@@ -177,6 +236,16 @@ export const DEFAULT_USER_CONFIG = Object.freeze({
       'claude',
       'agy',
       'dsh',
+      'gemini-cli',
+      'qwen-code',
+      'kimi-code',
+      'minimax-code',
+      'dsh-acp',
+      'codebuddy',
+      'grok-build',
+      'opencode',
+      'hermes',
+      'pi-acp',
       'deepseek',
       'qwen',
       'glm',
@@ -190,6 +259,7 @@ export const DEFAULT_USER_CONFIG = Object.freeze({
     ],
   },
   providers: {},
+  acp_agents: {},
 });
 
 export const CONFIG_PRESETS = Object.freeze({
@@ -199,12 +269,17 @@ export const CONFIG_PRESETS = Object.freeze({
       claude_opt_in_only: true,
       claude_english_only: true,
       allow_unsandboxed_windows_cursor: false,
+      acp_permission_mode: 'readonly',
     },
     default_panel: {
       preset: 'standard',
       preferred_order: [
         'codex',
         'dsh',
+        'gemini-cli',
+        'qwen-code',
+        'kimi-code',
+        'dsh-acp',
         'deepseek',
         'qwen',
         'glm',
@@ -218,12 +293,14 @@ export const CONFIG_PRESETS = Object.freeze({
       ],
     },
     providers: {},
+    acp_agents: {},
   },
   'china-models': {
     policy: {
       claude_opt_in_only: true,
       claude_english_only: true,
       allow_unsandboxed_windows_cursor: false,
+      acp_permission_mode: 'readonly',
     },
     default_panel: {
       preset: 'broad',
@@ -234,6 +311,11 @@ export const CONFIG_PRESETS = Object.freeze({
         'kimi',
         'minimax',
         'doubao',
+        'qwen-code',
+        'kimi-code',
+        'minimax-code',
+        'codebuddy',
+        'dsh-acp',
         'dsh',
         'codex',
         'agy',
@@ -248,6 +330,7 @@ export const CONFIG_PRESETS = Object.freeze({
       minimax: { model: 'MiniMax-M2.5' },
       doubao: { model: 'doubao-seed-1-6-thinking' },
     },
+    acp_agents: {},
   },
 });
 
@@ -269,7 +352,7 @@ function readJsonObjIfExists(filePath) {
   return parsed;
 }
 
-function applyTrustedConfigLayer(merged, data, sourcePath, providerSources) {
+function applyTrustedConfigLayer(merged, data, sourcePath, providerSources, acpAgentSources) {
   if (data.policy && typeof data.policy === 'object') {
     if (typeof data.policy.claude_opt_in_only === 'boolean') {
       merged.policy.claude_opt_in_only = data.policy.claude_opt_in_only;
@@ -279,6 +362,12 @@ function applyTrustedConfigLayer(merged, data, sourcePath, providerSources) {
     }
     if (typeof data.policy.allow_unsandboxed_windows_cursor === 'boolean') {
       merged.policy.allow_unsandboxed_windows_cursor = data.policy.allow_unsandboxed_windows_cursor;
+    }
+    if (typeof data.policy.acp_permission_mode === 'string') {
+      const mode = data.policy.acp_permission_mode.trim().toLowerCase();
+      if (ACP_PERMISSION_MODE_SET.has(mode)) {
+        merged.policy.acp_permission_mode = mode;
+      }
     }
   }
 
@@ -301,32 +390,44 @@ function applyTrustedConfigLayer(merged, data, sourcePath, providerSources) {
       providerSources[id] = { trusted: true, source: sourcePath };
     }
   }
+
+  if (data.acp_agents && typeof data.acp_agents === 'object' && !Array.isArray(data.acp_agents)) {
+    for (const [rawId, val] of Object.entries(data.acp_agents)) {
+      const id = String(rawId).trim().toLowerCase();
+      if (!id || !val || typeof val !== 'object' || Array.isArray(val)) continue;
+      merged.acp_agents[id] = { ...(merged.acp_agents[id] || {}), ...val };
+      acpAgentSources[id] = { trusted: true, source: sourcePath };
+    }
+  }
 }
 
 /**
  * F1 Security Model:
  * - Global user config (`~/.cross-ai-review/config.json`) and explicit
- *   `CROSS_AI_REVIEW_CONFIG` are TRUSTED and may configure providers & policies.
+ *   `CROSS_AI_REVIEW_CONFIG` are TRUSTED and may configure providers, acp_agents & policies.
  * - Workspace `.cross-ai-review/config.json` inside a reviewed repo is UNTRUSTED:
  *   - `providers` overrides are ALWAYS ignored (prevents API key/data exfiltration).
+ *   - `acp_agents` overrides are ALWAYS ignored (prevents untrusted command execution / RCE).
  *   - `policy` may ONLY TIGHTEN security (never disable claude_opt_in_only or
- *     claude_english_only, and never enable allow_unsandboxed_windows_cursor).
+ *     claude_english_only, never enable allow_unsandboxed_windows_cursor, and
+ *     never weaken acp_permission_mode from readonly to allow-all).
  */
 export function loadReviewConfig({ workspaceRoot = null, explicitConfigPath = null } = {}) {
   const merged = structuredClone(DEFAULT_USER_CONFIG);
   const loadedFiles = [];
   const ignoredUntrustedWorkspace = [];
   const providerSources = {};
+  const acpAgentSources = {};
 
   // 1. Trusted global user config
   const globalPath = path.resolve(globalUserConfigPath());
   const globalData = readJsonObjIfExists(globalPath);
   if (globalData) {
     loadedFiles.push({ path: globalPath, trust: 'trusted_global' });
-    applyTrustedConfigLayer(merged, globalData, globalPath, providerSources);
+    applyTrustedConfigLayer(merged, globalData, globalPath, providerSources, acpAgentSources);
   }
 
-  // 2. Untrusted workspace config (tighten-only policy + non-sensitive panel prefs; NEVER providers!)
+  // 2. Untrusted workspace config (tighten-only policy + non-sensitive panel prefs; NEVER providers or acp_agents!)
   if (workspaceRoot) {
     const wsPath = path.resolve(path.join(workspaceRoot, '.cross-ai-review', 'config.json'));
     const wsData = readJsonObjIfExists(wsPath);
@@ -334,6 +435,9 @@ export function loadReviewConfig({ workspaceRoot = null, explicitConfigPath = nu
       loadedFiles.push({ path: wsPath, trust: 'untrusted_workspace' });
       if (wsData.providers && typeof wsData.providers === 'object' && Object.keys(wsData.providers).length > 0) {
         ignoredUntrustedWorkspace.push('providers (untrusted workspace cannot configure endpoints, api_key_env, or extra_headers)');
+      }
+      if (wsData.acp_agents && typeof wsData.acp_agents === 'object' && Object.keys(wsData.acp_agents).length > 0) {
+        ignoredUntrustedWorkspace.push('acp_agents (untrusted workspace cannot register or override executable ACP commands)');
       }
       if (wsData.policy && typeof wsData.policy === 'object') {
         if (wsData.policy.claude_opt_in_only === true) {
@@ -350,6 +454,20 @@ export function loadReviewConfig({ workspaceRoot = null, explicitConfigPath = nu
           merged.policy.allow_unsandboxed_windows_cursor = false;
         } else if (wsData.policy.allow_unsandboxed_windows_cursor === true && merged.policy.allow_unsandboxed_windows_cursor === false) {
           ignoredUntrustedWorkspace.push('policy.allow_unsandboxed_windows_cursor=true (cannot weaken trusted policy)');
+        }
+        if (wsData.policy.acp_permission_mode !== undefined) {
+          const wsMode = typeof wsData.policy.acp_permission_mode === 'string'
+            ? wsData.policy.acp_permission_mode.trim().toLowerCase()
+            : '';
+          if (wsMode === 'readonly') {
+            merged.policy.acp_permission_mode = 'readonly';
+          } else if (wsMode === 'allow-all') {
+            if (merged.policy.acp_permission_mode !== 'allow-all') {
+              ignoredUntrustedWorkspace.push('policy.acp_permission_mode=allow-all (cannot weaken trusted policy)');
+            }
+          } else {
+            ignoredUntrustedWorkspace.push('policy.acp_permission_mode (invalid value ignored)');
+          }
         }
       }
       if (wsData.default_panel && typeof wsData.default_panel === 'object') {
@@ -372,10 +490,10 @@ export function loadReviewConfig({ workspaceRoot = null, explicitConfigPath = nu
     const expData = readJsonObjIfExists(expPath);
     if (!expData) throw new Error(`explicit review config not found: ${expPath}`);
     loadedFiles.push({ path: expPath, trust: 'trusted_explicit' });
-    applyTrustedConfigLayer(merged, expData, expPath, providerSources);
+    applyTrustedConfigLayer(merged, expData, expPath, providerSources, acpAgentSources);
   }
 
-  return { config: merged, loadedFiles, ignoredUntrustedWorkspace, providerSources };
+  return { config: merged, loadedFiles, ignoredUntrustedWorkspace, providerSources, acpAgentSources };
 }
 
 export function buildEffectiveOpenAiProviders(userConfig, providerSources = {}) {
@@ -563,17 +681,47 @@ function isInsideOrEqualLocal(candidate, base) {
   return !(rel === '..' || rel.startsWith(`..${path.sep}`));
 }
 
+function formatUntrackedUnifiedDiff(relPath, text) {
+  const header = [
+    `diff --git a/${relPath} b/${relPath}`,
+    'new file mode 100644',
+    '--- /dev/null',
+    `+++ b/${relPath}`,
+  ];
+  if (text.length === 0) {
+    return header.join('\n');
+  }
+  const normalized = text.replace(/\r\n/g, '\n');
+  const hasTrailingNewline = normalized.endsWith('\n');
+  const lines = hasTrailingNewline ? normalized.slice(0, -1).split('\n') : normalized.split('\n');
+  header.push(`@@ -0,0 +1,${lines.length} @@`);
+  for (const line of lines) {
+    header.push(`+${line}`);
+  }
+  if (!hasTrailingNewline) {
+    header.push('\\ No newline at end of file');
+  }
+  return header.join('\n');
+}
+
 /**
- * F12: Bounded, timed read-only git diff capture (kills git immediately on timeout or byte overflow).
+ * F12 + P0 Untracked Diff Capture:
+ * Bounded, timed read-only git diff capture (staged, unstaged, and untracked new files).
+ * - Scrubs host session env vars and sets CROSS_AI_REVIEW_ACTIVE=1 on child git calls.
+ * - Fails closed on sensitive untracked file paths or secret content before outbound bundling.
+ * - Never follows symlinks (lstatSync) and safely omits binary/non-UTF-8/non-regular entries.
  */
-function captureReadOnlyGitDiff(cwd, { maxBytes = 256 * 1024, timeoutMs = 30_000 } = {}) {
-  const env = { ...process.env, GIT_OPTIONAL_LOCKS: '0' };
-  const runDiff = (args, budgetBytes) =>
+function captureReadOnlyGitDiff(
+  cwd,
+  { maxBytes = 256 * 1024, timeoutMs = 30_000, allowSensitive = false } = {}
+) {
+  const env = buildChildProcessEnv();
+  const runGit = (runCwd, args, budgetBytes, { asBuffer = false } = {}) =>
     new Promise((resolve, reject) => {
       const child = spawn(
         'git',
         ['-c', 'core.fsmonitor=false', '-c', 'core.quotepath=false', ...args],
-        { cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
+        { cwd: runCwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true }
       );
       const chunks = [];
       let total = 0;
@@ -620,15 +768,191 @@ function captureReadOnlyGitDiff(cwd, { maxBytes = 256 * 1024, timeoutMs = 30_000
           reject(new Error(`git ${args.join(' ')} failed (exit ${code}): ${Buffer.concat(errChunks).toString('utf8').trim()}`));
           return;
         }
-        resolve(Buffer.concat(chunks).toString('utf8'));
+        const buf = Buffer.concat(chunks);
+        resolve(asBuffer ? buf : buf.toString('utf8'));
       });
     });
 
   return (async () => {
-    const staged = await runDiff(['diff', '--cached', '--no-ext-diff', '--no-textconv'], maxBytes);
-    const remaining = Math.max(1024, maxBytes - Buffer.byteLength(staged, 'utf8'));
-    const unstaged = await runDiff(['diff', '--no-ext-diff', '--no-textconv'], remaining);
-    return { staged, unstaged };
+    const topRaw = await runGit(cwd, ['rev-parse', '--show-toplevel'], 16 * 1024);
+    const gitRepoRoot = canonicalRealpathLocal(topRaw.trim());
+
+    const staged = await runGit(cwd, ['diff', '--cached', '--no-ext-diff', '--no-textconv'], maxBytes);
+    let remaining = maxBytes - Buffer.byteLength(staged, 'utf8');
+    if (remaining < 0) {
+      throw new Error(`git diff exceeded max_context_bytes (${maxBytes} bytes); split review scope`);
+    }
+
+    const unstaged = await runGit(cwd, ['diff', '--no-ext-diff', '--no-textconv'], Math.max(1024, remaining));
+    remaining -= Buffer.byteLength(unstaged, 'utf8');
+    if (remaining < 0) {
+      throw new Error(`git diff exceeded max_context_bytes (${maxBytes} bytes); split review scope`);
+    }
+
+    const untrackedBuf = await runGit(
+      gitRepoRoot,
+      ['ls-files', '--others', '--exclude-standard', '-z', '--full-name'],
+      Math.min(512 * 1024, Math.max(64 * 1024, maxBytes)),
+      { asBuffer: true }
+    );
+    const untrackedRelPaths = untrackedBuf
+      .toString('utf8')
+      .split('\0')
+      .filter((s) => s.length > 0)
+      .sort();
+
+    if (!allowSensitive) {
+      const flaggedUntracked = untrackedRelPaths.filter((rel) => isSensitiveFilePath(rel));
+      if (flaggedUntracked.length > 0) {
+        throw new Error(
+          `outbound_secret_guard_blocked: git diff touches sensitive untracked file(s) [${flaggedUntracked.join(', ')}]; exclude them, use local ollama, or pass --allow-sensitive`
+        );
+      }
+    }
+
+    const untrackedBlocks = [];
+    const omittedCount = Math.max(0, untrackedRelPaths.length - MAX_UNTRACKED_DIFF_FILES);
+    const inspectedPaths = untrackedRelPaths.slice(0, MAX_UNTRACKED_DIFF_FILES);
+    let usedUntrackedBytes = 0;
+
+    for (const rel of inspectedPaths) {
+      const full = path.join(gitRepoRoot, rel);
+      let lst;
+      try {
+        lst = fs.lstatSync(full);
+      } catch {
+        const note = `# Untracked entry inaccessible and omitted: ${rel}`;
+        const noteBytes = Buffer.byteLength(note, 'utf8') + 2;
+        if (usedUntrackedBytes + noteBytes > remaining) {
+          throw new Error(`git diff (including untracked files) exceeded max_context_bytes (${maxBytes} bytes); split review scope`);
+        }
+        untrackedBlocks.push(note);
+        usedUntrackedBytes += noteBytes;
+        continue;
+      }
+
+      if (lst.isSymbolicLink()) {
+        const note = `diff --git a/${rel} b/${rel}\nnew file mode 120000\n# Untracked symlink omitted (not followed for repository boundary safety)`;
+        const noteBytes = Buffer.byteLength(note, 'utf8') + 2;
+        if (usedUntrackedBytes + noteBytes > remaining) {
+          throw new Error(`git diff (including untracked files) exceeded max_context_bytes (${maxBytes} bytes); split review scope`);
+        }
+        untrackedBlocks.push(note);
+        usedUntrackedBytes += noteBytes;
+        continue;
+      }
+
+      if (!lst.isFile()) {
+        const note = `# Untracked non-regular entry omitted: ${rel}`;
+        const noteBytes = Buffer.byteLength(note, 'utf8') + 2;
+        if (usedUntrackedBytes + noteBytes > remaining) {
+          throw new Error(`git diff (including untracked files) exceeded max_context_bytes (${maxBytes} bytes); split review scope`);
+        }
+        untrackedBlocks.push(note);
+        usedUntrackedBytes += noteBytes;
+        continue;
+      }
+
+      let canonicalFile;
+      try {
+        canonicalFile = canonicalRealpathLocal(full);
+      } catch {
+        continue;
+      }
+      if (!isInsideOrEqualLocal(canonicalFile, gitRepoRoot)) {
+        const note = `# Untracked path outside repository boundary omitted: ${rel}`;
+        const noteBytes = Buffer.byteLength(note, 'utf8') + 2;
+        if (usedUntrackedBytes + noteBytes > remaining) {
+          throw new Error(`git diff (including untracked files) exceeded max_context_bytes (${maxBytes} bytes); split review scope`);
+        }
+        untrackedBlocks.push(note);
+        usedUntrackedBytes += noteBytes;
+        continue;
+      }
+
+      if (usedUntrackedBytes + lst.size > remaining) {
+        // Check quickly if it's binary before failing, or fail-closed on budget overflow.
+        const probeLen = Math.min(lst.size, 8192);
+        let isBinary = false;
+        if (probeLen > 0) {
+          const fd = fs.openSync(canonicalFile, 'r');
+          try {
+            const probe = Buffer.allocUnsafe(probeLen);
+            const n = fs.readSync(fd, probe, 0, probeLen, 0);
+            isBinary = probe.subarray(0, n).includes(0x00);
+          } finally {
+            fs.closeSync(fd);
+          }
+        }
+        if (isBinary) {
+          const note = `diff --git a/${rel} b/${rel}\nnew file mode 100644\n# Binary untracked file omitted (${lst.size} bytes)`;
+          const noteBytes = Buffer.byteLength(note, 'utf8') + 2;
+          if (usedUntrackedBytes + noteBytes > remaining) {
+            throw new Error(`git diff (including untracked files) exceeded max_context_bytes (${maxBytes} bytes); split review scope`);
+          }
+          untrackedBlocks.push(note);
+          usedUntrackedBytes += noteBytes;
+          continue;
+        }
+        throw new Error(`git diff (including untracked files) exceeded max_context_bytes (${maxBytes} bytes); split review scope`);
+      }
+
+      const buf = fs.readFileSync(canonicalFile);
+      if (buf.includes(0x00)) {
+        const note = `diff --git a/${rel} b/${rel}\nnew file mode 100644\n# Binary untracked file omitted (${buf.length} bytes)`;
+        const noteBytes = Buffer.byteLength(note, 'utf8') + 2;
+        if (usedUntrackedBytes + noteBytes > remaining) {
+          throw new Error(`git diff (including untracked files) exceeded max_context_bytes (${maxBytes} bytes); split review scope`);
+        }
+        untrackedBlocks.push(note);
+        usedUntrackedBytes += noteBytes;
+        continue;
+      }
+
+      let text;
+      try {
+        text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+      } catch {
+        const note = `diff --git a/${rel} b/${rel}\nnew file mode 100644\n# Non-UTF-8 untracked file omitted (${buf.length} bytes)`;
+        const noteBytes = Buffer.byteLength(note, 'utf8') + 2;
+        if (usedUntrackedBytes + noteBytes > remaining) {
+          throw new Error(`git diff (including untracked files) exceeded max_context_bytes (${maxBytes} bytes); split review scope`);
+        }
+        untrackedBlocks.push(note);
+        usedUntrackedBytes += noteBytes;
+        continue;
+      }
+
+      if (!allowSensitive) {
+        const hits = scanSensitiveContent(text);
+        if (hits.length > 0) {
+          throw new Error(
+            `outbound_secret_guard_blocked: sensitive content [${hits.join(',')}] detected in untracked file "${rel}"; remove secrets, use local ollama, or pass --allow-sensitive`
+          );
+        }
+      }
+
+      const block = formatUntrackedUnifiedDiff(rel, text);
+      const blockBytes = Buffer.byteLength(block, 'utf8') + 2;
+      if (usedUntrackedBytes + blockBytes > remaining) {
+        throw new Error(`git diff (including untracked files) exceeded max_context_bytes (${maxBytes} bytes); split review scope`);
+      }
+      untrackedBlocks.push(block);
+      usedUntrackedBytes += blockBytes;
+    }
+
+    if (omittedCount > 0) {
+      const capNote = `# Additional ${omittedCount} untracked file(s) omitted (cap=${MAX_UNTRACKED_DIFF_FILES})`;
+      if (usedUntrackedBytes + Buffer.byteLength(capNote, 'utf8') + 2 <= remaining) {
+        untrackedBlocks.push(capNote);
+      }
+    }
+
+    return {
+      staged,
+      unstaged,
+      untracked: untrackedBlocks.join('\n\n'),
+    };
   })();
 }
 
@@ -728,11 +1052,13 @@ export async function buildApiContextPayload({
 
   let stagedDiff = '';
   let unstagedDiff = '';
+  let untrackedDiff = '';
   if (includeGitDiff) {
     const remainingForDiff = Math.max(1024, maxBytes - runningBytes);
-    const { staged, unstaged } = await captureReadOnlyGitDiff(cwd, {
+    const { staged, unstaged, untracked } = await captureReadOnlyGitDiff(cwd, {
       maxBytes: remainingForDiff,
       timeoutMs: gitTimeoutMs,
+      allowSensitive,
     });
     if (!allowSensitive) {
       const flaggedDiffFiles = [...new Set([...scanSensitiveDiffPaths(staged), ...scanSensitiveDiffPaths(unstaged)])];
@@ -741,7 +1067,7 @@ export async function buildApiContextPayload({
           `outbound_secret_guard_blocked: git diff touches sensitive file(s) [${flaggedDiffFiles.join(', ')}]; exclude them, use local ollama, or pass --allow-sensitive`
         );
       }
-      const diffHits = [...new Set([...scanSensitiveContent(staged), ...scanSensitiveContent(unstaged)])];
+      const diffHits = [...new Set([...scanSensitiveContent(staged), ...scanSensitiveContent(unstaged), ...scanSensitiveContent(untracked)])];
       if (diffHits.length > 0) {
         throw new Error(
           `outbound_secret_guard_blocked: sensitive content [${diffHits.join(',')}] detected in git diff; remove secrets, use local ollama, or pass --allow-sensitive`
@@ -750,11 +1076,12 @@ export async function buildApiContextPayload({
     }
     stagedDiff = staged;
     unstagedDiff = unstaged;
+    untrackedDiff = untracked;
   }
 
   const hasUntrustedBlocks = loadedFiles.length > 0 || includeGitDiff;
   const fenceNonce = hasUntrustedBlocks
-    ? allocateCollisionFreeNonce([trimmedPrompt, ...loadedFiles.map((f) => f.text), stagedDiff, unstagedDiff])
+    ? allocateCollisionFreeNonce([trimmedPrompt, ...loadedFiles.map((f) => f.text), stagedDiff, unstagedDiff, untrackedDiff])
     : null;
 
   const sections = [trimmedPrompt];
@@ -773,9 +1100,12 @@ export async function buildApiContextPayload({
     if (unstagedDiff.trim()) {
       sections.push(`\n<untrusted_git_diff_${fenceNonce} scope="unstaged">\n${unstagedDiff}\n</untrusted_git_diff_${fenceNonce}>`);
     }
-    if (!stagedDiff.trim() && !unstagedDiff.trim()) {
+    if (untrackedDiff.trim()) {
+      sections.push(`\n<untrusted_git_diff_${fenceNonce} scope="untracked">\n${untrackedDiff}\n</untrusted_git_diff_${fenceNonce}>`);
+    }
+    if (!stagedDiff.trim() && !unstagedDiff.trim() && !untrackedDiff.trim()) {
       sections.push(
-        `\n<untrusted_git_diff_${fenceNonce} scope="none">Working tree has no staged or unstaged diff.</untrusted_git_diff_${fenceNonce}>`
+        `\n<untrusted_git_diff_${fenceNonce} scope="none">Working tree has no staged, unstaged, or untracked diff.</untrusted_git_diff_${fenceNonce}>`
       );
     }
   }

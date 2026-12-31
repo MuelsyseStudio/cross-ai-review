@@ -28,8 +28,17 @@ infrastructure configs, or system architecture specifications.
   risk, contract mismatch, or critical untested failure mode.
 - **P2 (Minor / Improvement)**: Maintainability trap, subtle clarity gap, or
   defensive hardening worth fixing.
-- **Do NOT report**: Pure formatting preferences, style nitpicks, or speculative
-  "maybe in 5 years" abstractions without a concrete failure scenario.
+- **Do NOT report**: Pure formatting preferences, style nitpicks, speculative
+  "maybe in 5 years" abstractions without a concrete trigger in current project
+  usage, or line-by-line test nitpicks (for tests, verify whether they genuinely
+  test what they claim to test rather than flagging routine test scaffolding as
+  high severity).
+- **Consolidate by Root Cause**: Merge multiple symptoms caused by the same
+  underlying defect into a single finding, listing all affected locations and
+  assigning the highest applicable severity.
+- **Read-Only Inspection Boundary**: CLI/ACP reviewers may use read-only viewing
+  commands (`cat`, `grep`/`rg`, `git log`, `git diff`, `git status`) to check
+  callers and context, but must NOT modify files or run project scripts/tests.
 - **Unified Verdict Enum**: `APPROVE` | `APPROVE WITH CHANGES` | `REVISE` | `BLOCK`.
 
 ---
@@ -72,7 +81,11 @@ audit. Do NOT modify any files. [Optional language directive, e.g., Write your e
    (c) Reliability, Concurrency & Performance, (d) Contracts, Architecture &
    Risky Untested Paths.
 3. Exclude style nitpicks and speculative fluff. Anchor every finding to concrete
-   evidence. Prioritize up to the 15 highest-impact issues (plus any extra P0 blockers).
+   evidence and explain how it triggers under current project usage. Consolidate
+   same-root-cause defects into one finding (listing all locations, using the
+   highest severity). For test files, focus on whether tests actually verify
+   what they claim rather than nitpicking test boilerplate. Prioritize up to the
+   15 highest-impact issues (plus any extra P0 blockers).
 
 ## Required Output Format
 ### 1. Verdict

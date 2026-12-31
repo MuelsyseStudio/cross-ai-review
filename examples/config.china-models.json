@@ -2,7 +2,8 @@
   "policy": {
     "claude_opt_in_only": true,
     "claude_english_only": true,
-    "allow_unsandboxed_windows_cursor": false
+    "allow_unsandboxed_windows_cursor": false,
+    "acp_permission_mode": "readonly"
   },
   "default_panel": {
     "preset": "broad",
@@ -38,5 +39,6 @@
     "doubao": {
       "model": "doubao-seed-1-6-thinking"
     }
-  }
+  },
+  "acp_agents": {}
 }

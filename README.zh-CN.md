@@ -10,10 +10,11 @@
 
 ## 核心特性
 
-- **双后端混合编排（装或不装 `cospan` 都能用）**
+- **三后端混合编排（装或不装 `cospan` 都能用，全程严守只读定位）**
   - **CLI Agent 后端（通过 `cospan`，可选）**：Antigravity（`agy` / Gemini）、OpenAI Codex（`codex`）、Anthropic Claude Code（`claude`）、DeepSeek Harness（`dsh`）、Cursor Agent（`cursor`），在 `--readonly --restricted` 下自主浏览全仓代码与调用链。
-  - **OpenAI 兼容直连 API & 本地模型后端（零额外安装，Node 20 原生 `fetch`）**：原生内置 **DeepSeek、阿里通义千问 Qwen、智谱 GLM、月之暗面 Kimi、MiniMax、字节豆包 Doubao、欧洲 Mistral、OpenRouter、本地 Ollama / vLLM / LM Studio**，并支持配置任意自定义兼容端点（如硅基流动、阶跃星辰、企业内部网关）。
-  - 支持在**同一次 `run-batch` 并行调用**中自由混搭 CLI 代理与 API/本地模型，且两类后端均完整支持 **Round 2 多轮对抗辩论**（`cospan continue` + API `messages.json` 会话续接）。
+  - **内置零依赖 ACP 协议后端（`acp`，无需任何外部插件）**：内置纯 Node 20 JSON-RPC 2.0 ACP 客户端，自动发现本机 **Gemini CLI（`gemini-cli`）、Qwen Code（`qwen-code`）、Kimi Code（`kimi-code`）、MiniMax Code（`minimax-code`）、CodeBuddy（`codebuddy`）、DeepSeek Harness ACP（`dsh-acp`）、Grok Build（`grok-build`）、OpenCode（`opencode`）、Hermes（`hermes`）、pi（`pi-acp`）** 及自定义 `acp_agents`。默认启用「**智能只读防写**」（放行读/搜与只读查看命令，拦截文件写入/删除/危险命令与 `fetch`），并支持按需切换 `allow-all` + 前后 SHA-256 快照漂移强告警；支持 `models` 动态查模型与 Round-2 会话续接（`session/resume` / `session/load`）。
+  - **OpenAI 兼容直连 API & 本地模型后端（零额外 CLI 安装，Node 20 原生 `fetch`）**：原生内置 **DeepSeek、阿里通义千问 Qwen、智谱 GLM、月之暗面 Kimi、MiniMax、字节豆包 Doubao、欧洲 Mistral、OpenRouter、本地 Ollama / vLLM / LM Studio**，并支持自定义兼容端点。开启 `include_git_diff: true` 时完整覆盖已暂存、未暂存与**未跟踪的新建文件**，同时自动拦截敏感路径/密钥并安全跳过二进制与软链。
+  - 既支持 **`run-batch` 严谨盲审**（三后端同批并发 + 独立先审 + 两轮对抗质证），也支持 **`quick-review` 灵活快审**（一条命令点名任意 ACP / API / CLI 模型快速只读审查，完整复用所有安全护栏）。
 - **双模式 + 混合审查**：
   - **代码与架构模式**：Git Diff、PR、Bug 与并发边界、安全与数据完整性、性能与未测高危分支。
   - **文档与决策模式**：技术/产品方案、投研报告、商业分析、SOP（数字计算核验、内部矛盾、隐含假设、最强反方 Steelman 与待外部核实主张清单）。
@@ -27,12 +28,12 @@
   - 也提供 `china-models` 预设，优先调度国内多家族模型协同审核。
 - **工程级可靠性**：
   - 零 npm 依赖，原生兼容 Windows（PowerShell 5.1 无 GB2312 中文乱码、规避 Windows Job Object 提前杀进程）、macOS 与 Linux。
-  - 派发前与收卷后双快照 SHA-256 核验（`GIT_OPTIONAL_LOCKS=0`、`--no-ext-diff --no-textconv`、`-z --full-name` 完整支持中文文件名）。
-  - 致命 `--out` 工作区外守卫（不污染被审仓库）、防提示注入 `<untrusted_file>` 数据围栏、内存单次校验 `--stdin` 零 TOCTOU 派发。
+  - 派发前与收卷后双快照 SHA-256 核验、出站密钥拦截、防递归派单熔断（`CROSS_AI_REVIEW_ACTIVE=1`）与自动清理宿主会话环境变量。
+  - 致命 `--out` 工作区外守卫（不污染被审仓库）、每次随机化 `<untrusted_file_<nonce>>` 防提示注入围栏、内存单次校验 `--stdin` 零 TOCTOU 派发。
 
 ---
 
-## 内置模型与后端矩阵（14+ 内置 + 任意自定义）
+## 内置模型与后端矩阵（24+ 内置 + 任意自定义）
 
 | 目标 ID | 后端类型 | 地区 | 模型家族 | 启用方式 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -41,6 +42,15 @@
 | `claude` | `cospan` CLI | 美 | Anthropic Claude | 安装 `cospan` + Claude Code CLI |
 | `dsh` | `cospan` CLI | 中 | DeepSeek | 安装 `cospan` + DeepSeek Harness |
 | `cursor` | `cospan` CLI | 美 | 多家族（`grok`、`composer` 等） | 安装 `cospan` + Cursor CLI |
+| `gemini-cli` | 内置 ACP | 美 | Google Gemini | `PATH` 中已装 `gemini` |
+| `qwen-code` | 内置 ACP | 中 | 通义千问 | `PATH` 中已装 `qwen` |
+| `kimi-code` | 内置 ACP | 中 | 月之暗面 Kimi | `PATH` 中已装 `kimi` |
+| `minimax-code` | 内置 ACP | 中 | MiniMax | `PATH` 中已装 `mcode` |
+| `codebuddy` | 内置 ACP | 中 | 腾讯 CodeBuddy | `PATH` 中已装 `codebuddy` / `cbc` |
+| `dsh-acp` | 内置 ACP | 中 | DeepSeek | `PATH` 中已装 `dsh`（免 `cospan`） |
+| `grok-build` | 内置 ACP | 美 | xAI Grok | `PATH` 中已装 `grok` |
+| `opencode` / `hermes` / `pi-acp` | 内置 ACP | 全球 | 多模型 | `PATH` 中已装对应 CLI |
+| *自定义 ACP* | 内置 ACP | 任意 | 自定义 ACP stdio 工具 | 在 `~/.cross-ai-review/config.json` 的 `acp_agents` 中声明 |
 | `deepseek` | OpenAI 兼容 API | 中 | DeepSeek（`deepseek-reasoner`） | 环境变量 `DEEPSEEK_API_KEY` |
 | `qwen` | OpenAI 兼容 API | 中 | 通义千问（`qwen3-max`） | 环境变量 `DASHSCOPE_API_KEY` |
 | `glm` | OpenAI 兼容 API | 中 | 智谱 GLM（`glm-5`） | 环境变量 `ZHIPU_API_KEY` |
@@ -114,7 +124,8 @@ node skills/cross-ai-review/scripts/prepare_review.mjs roster --host agy --cwd /
   "policy": {
     "claude_opt_in_only": false,
     "claude_english_only": false,
-    "allow_unsandboxed_windows_cursor": false
+    "allow_unsandboxed_windows_cursor": false,
+    "acp_permission_mode": "readonly"
   },
   "providers": {
     "siliconflow": {
@@ -137,13 +148,13 @@ node skills/cross-ai-review/scripts/prepare_review.mjs roster --host agy --cwd /
 }
 ```
 
-> 安全提醒：切勿在 `config.json` 中写入明文 API Key，只需配置环境变量名（`api_key_env`）。待审项目目录内的 `.cross-ai-review/config.json` 默认视为不可信，无法改写 `providers` 端点/密钥，也无法放宽你的全局安全策略。更多模板见 [`examples/`](./examples/)。
+> 安全提醒：切勿在 `config.json` 中写入明文 API Key，只需配置环境变量名（`api_key_env`）。待审项目目录内的 `.cross-ai-review/config.json` 默认视为不可信，无法改写 `providers` 端点/密钥、无法注册 `acp_agents` 可执行命令，也无法放宽你的全局安全策略（包括将 `acp_permission_mode` 从 `readonly` 放宽为 `allow-all`）。更多模板见 [`examples/`](./examples/)。
 
 ---
 
 ## 运行离线测试
 
-项目自带零 Key、全平台离线回归测试（内置本地回环 Mock OpenAI 兼容服务端与独立 Mock `cospan` 环境），无需真实 API 额度即可在 Windows / macOS / Linux 上一键验证：
+项目自带零 Key、全平台离线回归测试（内置本地回环 Mock OpenAI 兼容服务端、Mock ACP JSON-RPC 2.0 代理与独立 Mock `cospan` 环境），无需真实 API 额度即可在 Windows / macOS / Linux 上一键验证：
 
 ```bash
 npm test

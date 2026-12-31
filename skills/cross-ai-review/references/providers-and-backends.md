@@ -1,19 +1,31 @@
-# Providers, Backends, Policy Configuration & `run-batch` Reference
+# Providers, Backends, Policy Configuration, `quick-review` & `run-batch` Reference
 
-Requirements: **Node.js >= 20** (zero npm dependencies). Works **with or without
-`cospan`** installed:
-- Install **`cospan`** if you want full agentic CLI reviewers (`agy`, `codex`,
-  `claude`, `dsh`, `cursor`) that autonomously browse files and call tools.
-- Use **OpenAI-compatible API / local providers** (`deepseek`, `qwen`, `glm`,
-  `kimi`, `minimax`, `doubao`, `mistral`, `openrouter`, `ollama`, or any custom
-  endpoint) with zero extra CLI installations—just set an API key env var (or
-  run local Ollama)!
+Requirements: **Node.js >= 20** (zero npm dependencies). Works across **three
+interoperable read-only backends** (with or without `cospan` installed):
+- **Backend A (`cospan`, optional)**: Full agentic CLI reviewers (`agy`, `codex`,
+  `claude`, `dsh`, `cursor`) with OS-level `--readonly --restricted` sandboxing.
+- **Backend B (`openai-compat`, zero extra CLI installs)**: Native Node 20
+  `fetch` for `deepseek`, `qwen`, `glm`, `kimi`, `minimax`, `doubao`, `mistral`,
+  `openrouter`, `ollama`, or any custom endpoint—just set an API key env var (or
+  run local Ollama). `include_git_diff: true` captures staged, unstaged, AND
+  untracked new UTF-8 files (while safely omitting binary/non-regular/symlink
+  entries and blocking sensitive paths/secrets).
+- **Backend C (`acp`, built-in zero-dependency stdio client)**: Connects directly
+  to any installed Agent Client Protocol CLI (`gemini-cli`, `qwen-code`,
+  `kimi-code`, `minimax-code`, `codebuddy`, `dsh-acp`, `grok-build`, `opencode`,
+  `hermes`, `pi-acp`, or custom `acp_agents`) without requiring `cospan`.
 
 Discover all ready reviewers on your machine without spawning Claude or making
-network calls:
+network calls (`--host` auto-detects from host session env vars if omitted):
 
 ```bash
-node "<skill-dir>/scripts/prepare_review.mjs" roster --host <current-host> --cwd "<workspace-root>"
+node "<skill-dir>/scripts/prepare_review.mjs" roster [--host <current-host>] --cwd "<workspace-root>"
+```
+
+Query live models, effort levels, and modes exposed by an ACP agent (zero tokens):
+
+```bash
+node "<skill-dir>/scripts/prepare_review.mjs" models --to gemini-cli --cwd "<workspace-root>"
 ```
 
 ---
@@ -95,6 +107,81 @@ Add any OpenAI-compatible provider under `providers` in
 
 ---
 
+## 2B. Backend C — Built-In ACP Stdio CLI Agents (Zero External Plugins)
+
+The built-in JSON-RPC 2.0 ACP client (`scripts/acp.mjs`) discovers installed
+ACP-compatible CLIs on `PATH` automatically (zero network calls and zero process
+probing during `roster`) and supports Round-1 (`session/new`), Round-2
+(`session/resume` / `session/load`), and live model discovery (`models --to`).
+
+| Target (`to`) | Region / Family | Command Auto-Discovery | Notes |
+| :--- | :--- | :--- | :--- |
+| `gemini-cli` | US / `gemini` | `gemini --acp` | Google Gemini CLI via ACP stdio |
+| `qwen-code` | CN / `qwen` | `qwen --acp` | Alibaba Qwen Code CLI via ACP stdio |
+| `kimi-code` | CN / `kimi` | `kimi acp` | Moonshot Kimi Code CLI via ACP stdio |
+| `minimax-code` | CN / `minimax` | `mcode acp` | MiniMax Code CLI via ACP stdio |
+| `codebuddy` | CN / `codebuddy` | `codebuddy --acp` / `cbc --acp` | Tencent CodeBuddy CLI via ACP stdio |
+| `dsh-acp` | CN / `deepseek` | `dsh --profile acp` | DeepSeek Harness via ACP without `cospan` |
+| `grok-build` | US / `xai` | `grok agent stdio` | Grok Build CLI via ACP stdio |
+| `opencode` | Global / multi-model | `opencode acp` | Pin `--model` under `strict-claude` policy |
+| `hermes` | Global / multi-model | `hermes acp` | Pin `--model` under `strict-claude` policy |
+| `pi-acp` | Global / multi-model | `pi-acp` | Requires `pi-acp`; pin `--model` under `strict-claude` |
+
+### Custom ACP Agents (`~/.cross-ai-review/config.json`)
+
+Register any custom ACP stdio executable in your **trusted** user config:
+
+```json
+{
+  "policy": {
+    "acp_permission_mode": "readonly"
+  },
+  "acp_agents": {
+    "my-acp": {
+      "display_name": "My Custom ACP Reviewer",
+      "region": "Local",
+      "family": "qwen",
+      "command": "/path/to/my-agent-acp",
+      "args": ["--acp"],
+      "model": "qwen3-coder",
+      "effort": "high"
+    }
+  }
+}
+```
+
+### ACP Permission Modes & Security Boundaries
+
+- **`readonly` (Default — Smart Read-Only Anti-Write)**:
+  - Client advertises `fs: { readTextFile: false, writeTextFile: false }` and
+    `terminal: false`, rejecting unexpected server-to-client RPC calls (such as
+    `fs/write_text_file`) with JSON-RPC `-32601`.
+  - Grants `read`/`search`/`think`/`list`/`grep`/`glob`/`view`/`inspect` and
+    verified safe read-only `execute` commands (`cat`, `head`, `tail`, `ls`,
+    `dir`, `tree`, `wc`, `grep`, `rg` without `--pre`, `find` without
+    `-delete`/`-exec`, and read-only `git status`/`diff`/`log`/`show`/`blame`
+    without `-c`/`-C`/`--output`).
+  - Denies `edit`/`write`/`delete`/`move`/`fetch`/unknown tools and any
+    mutating, shell-chained, redirected, or subshell `execute` commands.
+- **`allow-all` (Explicit Opt-In)**:
+  - Enable via trusted user config (`policy.acp_permission_mode: "allow-all"`)
+    or CLI `--acp-permission-mode allow-all` (`--allow-acp-all-permissions`).
+  - Grants ACP permission prompts so non-standard ACP tools are never blocked,
+    while mandatory pre/post SHA-256 `snapshot_guard` catches any unexpected
+    workspace drift (`snapshot_drifted: true`, exit 1).
+  - **Warning**: `allow-all` is NOT an OS hard sandbox; do not use it on
+    untrusted external repositories.
+- **Untrusted Workspace Config Protection**: `<workspace>/.cross-ai-review/config.json`
+  can NEVER register or override `acp_agents` (preventing untrusted command
+  execution) and can NEVER weaken `policy.acp_permission_mode` from `readonly`
+  to `allow-all` (tighten-only).
+- **Recursion & Env Hygiene**: All child processes scrub host session env vars
+  (`ANTIGRAVITY_*`, `CLAUDECODE`, `CLAUDE_CODE_*`, `CODEX_*`, `CURSOR_*`) and
+  inject `CROSS_AI_REVIEW_ACTIVE=1`; nested dispatch fails closed with
+  `E_RECURSIVE_DISPATCH_BLOCKED`.
+
+---
+
 ## 3. Configurable Policy Presets (`~/.cross-ai-review/config.json`)
 
 Users choose or switch guardrails cleanly:
@@ -107,7 +194,7 @@ node "<skill-dir>/scripts/prepare_review.mjs" init-config --preset default --glo
 node "<skill-dir>/scripts/prepare_review.mjs" set-policy --preset strict-claude --global
 ```
 
-Config trust order: **built-in defaults < trusted `~/.cross-ai-review/config.json` < untrusted `<workspace>/.cross-ai-review/config.json` (tighten-only policy + panel prefs; `providers` ignored) < trusted `CROSS_AI_REVIEW_CONFIG` < CLI flags**.
+Config trust order: **built-in defaults < trusted `~/.cross-ai-review/config.json` < untrusted `<workspace>/.cross-ai-review/config.json` (tighten-only policy + panel prefs; `providers` and `acp_agents` ignored) < trusted `CROSS_AI_REVIEW_CONFIG` < CLI flags**.
 
 ### When `claude_opt_in_only` / `claude_english_only` Are Enabled
 
@@ -236,10 +323,35 @@ another model family in the same `r1-batch.json`:
 > - Saves `sessions/<label>-<job_id>.session.json` (disable per job with
 >   `"save_session": false`) for seamless Round-2 API debates.
 
+### Flexible One-Command Quick Review (`quick-review`)
+
+Dispatch one or more named reviewers across any backend (`acp`, `openai-compat`,
+`cospan`) in one command without manually creating a batch spec:
+
+```bash
+# Single ACP reviewer (smart readonly default):
+node "<skill-dir>/scripts/prepare_review.mjs" quick-review \
+  --to gemini-cli --cwd "<workspace-root>" --include-git-diff \
+  --prompt "Check the uncommitted diff for regressions and edge cases."
+
+# Mixed ACP + API quick cross-check with explicit out-of-workspace output dir:
+node "<skill-dir>/scripts/prepare_review.mjs" quick-review \
+  --to qwen-code,deepseek --cwd "<workspace-root>" --files "src/auth.ts" --include-git-diff \
+  --out "<scratch>/quick-out" \
+  --prompt "Audit auth handling for security and race conditions."
+
+# Follow up on a saved ACP or API session:
+node "<skill-dir>/scripts/prepare_review.mjs" quick-review \
+  --to gemini-cli --cwd "<workspace-root>" \
+  --continue-session "<scratch>/quick-out/sessions/gemini-cli-....acp-session.json" \
+  --prompt "Recheck finding F1 against src/auth.ts lines 40-75."
+```
+
 ### Round-2 Continuation (`deep` Mode)
 
 - For `cospan` jobs: set `"continue_id": "<r1-job-id>"` (plus `"prior_summary": "<scratch>/r1-results/batch-summary.json"` when `claude_english_only` is active).
 - For `openai-compat` jobs: set `"continue_session": "<scratch>/r1-results/sessions/<label>-<job_id>.session.json"` (versioned session envelope verified for provider, model family, `repo_root`, and hash integrity).
+- For `acp` jobs: set `"continue_session": "<scratch>/r1-results/sessions/<label>-<job_id>.acp-session.json"` (versioned ACP envelope verified for target, model family, `repo_root`, `cwd`, and `envelope_sha256` integrity; uses `session/resume` or `session/load`).
 
 After completion, read `<scratch>/r1-results/batch-summary.json`, then open ONLY
 entries where `status === "done" && deliverable_valid === true && !quarantined_non_english && deliverable_file !== null`.
